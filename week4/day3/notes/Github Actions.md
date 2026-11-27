@@ -645,25 +645,4 @@ What each added part covers: `lint` (ruff), `build-push` (docker build and push)
 
 Extra topics beyond the plan: triggers, cron, matrix, expressions, workflow commands.
 
-<details>
-<summary>Raw notes from the lecture (unedited)</summary>
 
-```text
-What's CI/CD?
-
-CI - Contiunous Integration
-Checks the code quality against the rest of the application, in isolation. Triggerd automatically on every git push. In brief it ensures that the code works in isolation or in the local env.
-
-CD - Continous Developement
-Ensure that the code can be delivered to encironment that's like the production env not the prod env itself, like in docker or any kernel before pushing to prod
-
-What else can github actions can do? more than just ci/cd
-Github is a cloud based platform for version control and collaboration. 
-
-Github actions? some pipeline functions or workflow tasks that are ready to go according to a trigger
-so any yml file in the path .github/workflow will be executed for every push, workflow works by a trigger which is usually a push command
-another trigger could be issue creation, workdflow got some "jobs" and they execute steps or whatever. Jobs run in parallel so maybe we have to tell what jobs work in sequence
-Steps are what run on sequence, 
-```
-
-</details>

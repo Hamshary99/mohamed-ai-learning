@@ -1,0 +1,2056 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Enterprise RAG Architectures &amp; Decision Guide</title>
+<style>
+  @page {
+    size: A4 landscape;
+    margin: 0;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+    background: #E2E8F0;
+    color: #0F172A;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .page {
+    width: 297mm;
+    height: 210mm;
+    background: #F8FAFC;
+    position: relative;
+    overflow: hidden;
+    page-break-after: always;
+    break-after: page;
+    display: flex;
+    flex-direction: column;
+    margin: 0 auto;
+  }
+
+  .page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  @media screen {
+    body {
+      padding: 16px 0;
+    }
+    .page {
+      margin-bottom: 18px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+    }
+  }
+
+  /* Header Bars */
+  .hero-header {
+    background: linear-gradient(135deg, #0F172A 0%, #1E293B 60%, #312E81 100%);
+    color: #FFFFFF;
+    padding: 14px 26px 12px 26px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 3px solid #6366F1;
+  }
+
+  .hero-header h1 {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+    margin-bottom: 3px;
+  }
+
+  .hero-header p {
+    font-size: 11px;
+    color: #CBD5E1;
+  }
+
+  .page-header {
+    background: #0F172A;
+    color: #FFFFFF;
+    padding: 11px 26px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 3px solid #0284C7;
+  }
+
+  .page-header.indigo { border-bottom-color: #4F46E5; }
+  .page-header.amber { border-bottom-color: #D97706; }
+  .page-header.violet { border-bottom-color: #7C3AED; }
+  .page-header.emerald { border-bottom-color: #059669; }
+
+  .grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+  }
+
+  .chunk-card {
+    background: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-top: 3px solid #4F46E5;
+    border-radius: 9px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .chunk-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .chunk-card-head h4 {
+    font-size: 10.2px;
+    font-weight: 700;
+    color: #0F172A;
+  }
+
+  .tag-pill {
+    font-size: 7.6px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    white-space: nowrap;
+  }
+
+  .chunk-desc {
+    font-size: 8.3px;
+    color: #334155;
+    line-height: 1.34;
+  }
+
+  .chunk-foot {
+    margin-top: auto;
+    padding-top: 4px;
+    border-top: 1px dashed #E2E8F0;
+    font-size: 7.9px;
+    color: #475569;
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .page-header h2 {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+  }
+
+  .page-header .sub {
+    font-size: 10.5px;
+    color: #94A3B8;
+    margin-top: 2px;
+  }
+
+  .page-badge {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    color: #E2E8F0;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    white-space: nowrap;
+  }
+
+  /* Legend Pills */
+  .legend {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+  }
+
+  .pill {
+    font-size: 9.5px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: rgba(255, 255, 255, 0.1);
+    color: #F1F5F9;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  /* Body Padding */
+  .content {
+    flex: 1;
+    padding: 12px 24px 10px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .card {
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+    padding: 10px 12px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+  }
+
+  .card-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .svg-wrap {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+
+  .svg-wrap svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  /* Grids */
+  .grid-6 {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 8px;
+  }
+
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+
+  .grid-2-asym {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 12px;
+  }
+
+  /* Mini Paradigm Cards */
+  .mini-card {
+    background: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-top: 3px solid #6366F1;
+    border-radius: 8px;
+    padding: 7px 9px;
+  }
+
+  .mini-card h4 {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #0F172A;
+    margin-bottom: 3px;
+  }
+
+  .mini-card .meta {
+    font-size: 8.8px;
+    font-weight: 600;
+    color: #475569;
+    margin-bottom: 3px;
+    font-family: "Cascadia Code", Consolas, monospace;
+  }
+
+  .mini-card p {
+    font-size: 8.8px;
+    color: #334155;
+    line-height: 1.3;
+  }
+
+  /* Step Cards on Page 2 */
+  .step-card {
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    padding: 8px 9px;
+    position: relative;
+  }
+
+  .step-num {
+    display: inline-block;
+    font-size: 9px;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 4px;
+    color: #FFFFFF;
+    margin-bottom: 4px;
+    font-family: "Cascadia Code", Consolas, monospace;
+  }
+
+  .step-card h4 {
+    font-size: 10px;
+    font-weight: 700;
+    color: #0F172A;
+    margin-bottom: 3px;
+  }
+
+  .step-card p {
+    font-size: 8.6px;
+    color: #475569;
+    line-height: 1.35;
+  }
+
+  .step-card .fix {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px dashed #E2E8F0;
+    font-size: 8.2px;
+    color: #0F172A;
+  }
+
+  /* Architecture Column Cards (Page 4) */
+  .arch-card {
+    background: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .arch-card-head {
+    padding: 9px 12px;
+    color: #FFFFFF;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .arch-card-head h3 {
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+
+  .arch-card-head span {
+    font-size: 9px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.2);
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+
+  .arch-card-body {
+    padding: 9px 11px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .bullet-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .bullet-list li {
+    font-size: 9.2px;
+    line-height: 1.35;
+    color: #334155;
+    padding-left: 11px;
+    position: relative;
+  }
+
+  .bullet-list li::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #64748B;
+    position: absolute;
+    left: 0;
+    top: 5px;
+  }
+
+  .bullet-list li strong {
+    color: #0F172A;
+  }
+
+  .metric-strip {
+    margin-top: auto;
+    background: #F1F5F9;
+    border-top: 1px solid #E2E8F0;
+    padding: 7px 10px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    text-align: center;
+  }
+
+  .metric-strip .m-lbl {
+    font-size: 7.5px;
+    text-transform: uppercase;
+    font-weight: 700;
+    color: #64748B;
+    letter-spacing: 0.4px;
+  }
+
+  .metric-strip .m-val {
+    font-size: 9.2px;
+    font-weight: 700;
+    color: #0F172A;
+    margin-top: 1px;
+  }
+
+  /* Tables */
+  table.compact {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 8.8px;
+  }
+
+  table.compact th {
+    background: #0F172A;
+    color: #FFFFFF;
+    text-align: left;
+    padding: 5px 7px;
+    font-weight: 600;
+    font-size: 8.4px;
+    letter-spacing: 0.2px;
+  }
+
+  table.compact td {
+    padding: 5px 7px;
+    border-bottom: 1px solid #E2E8F0;
+    color: #334155;
+    vertical-align: top;
+    line-height: 1.3;
+  }
+
+  table.compact tr:nth-child(even) td {
+    background: #F8FAFC;
+  }
+
+  table.compact td strong {
+    color: #0F172A;
+  }
+
+  .playbook-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .play-item {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    background: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-left: 3px solid #059669;
+    border-radius: 6px;
+    padding: 5px 8px;
+  }
+
+  .play-num {
+    font-family: "Cascadia Code", Consolas, monospace;
+    font-size: 9.5px;
+    font-weight: 800;
+    color: #059669;
+    min-width: 16px;
+    margin-top: 1px;
+  }
+
+  .play-item div {
+    font-size: 8.8px;
+    line-height: 1.32;
+    color: #334155;
+  }
+
+  .play-item strong {
+    color: #0F172A;
+  }
+
+  /* Footer */
+  .footer {
+    padding: 5px 26px 7px 26px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 8.5px;
+    color: #64748B;
+    border-top: 1px solid #E2E8F0;
+    background: #FFFFFF;
+  }
+
+  .mono {
+    font-family: "Cascadia Code", Consolas, monospace;
+  }
+</style>
+</head>
+<body>
+
+<!-- =====================================================================
+     PAGE 1: MASTER END-TO-END RAG ARCHITECTURE & PARADIGM LANDSCAPE
+     ===================================================================== -->
+<section class="page">
+  <header class="hero-header">
+    <div>
+      <h1>Enterprise RAG Architectures &amp; Decision Guide</h1>
+      <p>End-to-End Pipeline Blueprint, Execution Sequence, Reasoning Systems, and Architecture Selection Framework</p>
+    </div>
+    <div class="legend">
+      <span class="pill"><span class="dot" style="background:#818CF8;"></span>1. Ingestion</span>
+      <span class="pill"><span class="dot" style="background:#38BDF8;"></span>2. Retrieval</span>
+      <span class="pill"><span class="dot" style="background:#FBBF24;"></span>3. Post-Retrieval</span>
+      <span class="pill"><span class="dot" style="background:#A78BFA;"></span>4. Reasoning</span>
+      <span class="pill"><span class="dot" style="background:#34D399;"></span>5. Grounded Output</span>
+    </div>
+  </header>
+
+  <div class="content">
+    <div class="card" style="padding: 10px 12px 8px 12px;">
+      <div class="card-title" style="color:#334155;">
+        <span>Master End-to-End RAG Pipeline (Offline Indexing to Online Reasoning)</span>
+        <span class="mono" style="font-size:9px; color:#64748B;">Source: rag-architectures-and-tradeoffs-reference.md</span>
+      </div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 1120 425" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+            </marker>
+            <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#4F46E5"/>
+            </marker>
+            <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284C7"/>
+            </marker>
+            <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"/>
+            </marker>
+            <marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#7C3AED"/>
+            </marker>
+            <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+            </marker>
+            <marker id="arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#E11D48"/>
+            </marker>
+          </defs>
+
+          <!-- STAGE 1 BACKGROUND -->
+          <rect x="6" y="6" width="248" height="412" rx="10" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1.5"/>
+          <rect x="6" y="6" width="248" height="28" rx="10" fill="#4F46E5"/>
+          <rect x="6" y="22" width="248" height="12" fill="#4F46E5"/>
+          <text x="130" y="24" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">STAGE 1: OFFLINE INGESTION (PART 2)</text>
+
+          <!-- Stage 1 Boxes -->
+          <rect x="22" y="48" width="216" height="48" rx="7" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.4"/>
+          <text x="130" y="68" text-anchor="middle" fill="#1E1B4B" font-size="11" font-weight="700">Raw Enterprise Documents</text>
+          <text x="130" y="84" text-anchor="middle" fill="#475569" font-size="9.5">PDFs, Manuals, Policies, SEC Filings</text>
+
+          <line x1="130" y1="96" x2="130" y2="118" stroke="#4F46E5" stroke-width="1.8" marker-end="url(#arr-indigo)"/>
+
+          <rect x="22" y="120" width="216" height="74" rx="7" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.4"/>
+          <text x="130" y="139" text-anchor="middle" fill="#1E1B4B" font-size="11" font-weight="700">Parse &amp; Chunk Strategy</text>
+          <text x="130" y="155" text-anchor="middle" fill="#475569" font-size="9.2">Fixed-Size | Recursive | Semantic</text>
+          <text x="130" y="170" text-anchor="middle" fill="#475569" font-size="9.2">Layout-Aware (MinerU / Docling)</text>
+          <text x="130" y="184" text-anchor="middle" fill="#4F46E5" font-size="9" font-weight="600">BookIndex (Layout Tree + Entity Graph)</text>
+
+          <line x1="130" y1="194" x2="130" y2="216" stroke="#4F46E5" stroke-width="1.8" marker-end="url(#arr-indigo)"/>
+
+          <rect x="22" y="218" width="216" height="72" rx="7" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.4"/>
+          <text x="130" y="237" text-anchor="middle" fill="#1E1B4B" font-size="11" font-weight="700">Context Representation</text>
+          <text x="130" y="253" text-anchor="middle" fill="#475569" font-size="9.2">Contextual Retrieval (LLM Prefix)</text>
+          <text x="130" y="268" text-anchor="middle" fill="#475569" font-size="9.2">Late Chunking (Long-Context Pooling)</text>
+          <text x="130" y="282" text-anchor="middle" fill="#4F46E5" font-size="9" font-weight="600">Small-to-Big / Parent-Document</text>
+
+          <line x1="130" y1="290" x2="130" y2="314" stroke="#4F46E5" stroke-width="1.8" marker-end="url(#arr-indigo)"/>
+
+          <!-- Storage Cylinder Box -->
+          <rect x="22" y="316" width="216" height="86" rx="10" fill="#312E81" stroke="#4F46E5" stroke-width="1.5"/>
+          <text x="130" y="338" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">Multi-Modal Index Layer</text>
+          <text x="130" y="355" text-anchor="middle" fill="#C7D2FE" font-size="9.3">- Vector DB (HNSW Dense Embeddings)</text>
+          <text x="130" y="370" text-anchor="middle" fill="#C7D2FE" font-size="9.3">- Inverted Index (BM25 / SPLADE)</text>
+          <text x="130" y="385" text-anchor="middle" fill="#C7D2FE" font-size="9.3">- Parent DocStore + Knowledge Graph</text>
+          <text x="130" y="397" text-anchor="middle" fill="#A5B4FC" font-size="8.5" font-weight="600">RBAC Clearance &amp; Metadata Tags</text>
+
+          <!-- STAGE 2 BACKGROUND -->
+          <rect x="272" y="6" width="276" height="412" rx="10" fill="#E0F2FE" stroke="#BAE6FD" stroke-width="1.5"/>
+          <rect x="272" y="6" width="276" height="28" rx="10" fill="#0284C7"/>
+          <rect x="272" y="22" width="276" height="12" fill="#0284C7"/>
+          <text x="410" y="24" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">STAGE 2: INTRA-RETRIEVAL (PART 3)</text>
+
+          <!-- User Query -->
+          <rect x="292" y="46" width="118" height="42" rx="20" fill="#0F172A"/>
+          <text x="351" y="64" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="700">User Query (Q)</text>
+          <text x="351" y="78" text-anchor="middle" fill="#94A3B8" font-size="8.8">Runtime Input</text>
+
+          <line x1="410" y1="67" x2="430" y2="67" stroke="#0284C7" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+
+          <!-- Intent Router -->
+          <rect x="432" y="44" width="104" height="46" rx="7" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.6"/>
+          <text x="484" y="62" text-anchor="middle" fill="#0C4A6E" font-size="10" font-weight="700">Adaptive Router</text>
+          <text x="484" y="77" text-anchor="middle" fill="#475569" font-size="8.5">Intent / Complexity</text>
+
+          <!-- Fast Exit Pill -->
+          <line x1="504" y1="90" x2="504" y2="112" stroke="#E11D48" stroke-width="1.5" stroke-dasharray="3,2" marker-end="url(#arr-rose)"/>
+          <rect x="424" y="114" width="114" height="32" rx="6" fill="#FFE4E6" stroke="#FDA4AF" stroke-width="1.2"/>
+          <text x="481" y="128" text-anchor="middle" fill="#9F1239" font-size="9" font-weight="700">Off-Topic / Greeting</text>
+          <text x="481" y="140" text-anchor="middle" fill="#BE123C" font-size="8.2">0ms Direct Reply (Skip DB)</text>
+
+          <!-- Query Transform (routed cleanly below User Query pill) -->
+          <path d="M 462 90 L 462 101 L 350 101 L 350 112" fill="none" stroke="#0284C7" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+          <rect x="286" y="114" width="128" height="62" rx="7" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.4"/>
+          <text x="350" y="132" text-anchor="middle" fill="#0C4A6E" font-size="10" font-weight="700">Query Transform</text>
+          <text x="350" y="146" text-anchor="middle" fill="#475569" font-size="8.6">Multi-Query (3-5 vars)</text>
+          <text x="350" y="158" text-anchor="middle" fill="#475569" font-size="8.6">Sub-Question Decomp</text>
+          <text x="350" y="170" text-anchor="middle" fill="#0284C7" font-size="8.6" font-weight="600">HyDE / Reverse HyDE</text>
+
+          <!-- Split to Dense & Sparse -->
+          <path d="M 350 176 L 350 202" fill="none" stroke="#0284C7" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+          <path d="M 350 188 L 472 188 L 472 202" fill="none" stroke="#0284C7" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+
+          <rect x="286" y="204" width="120" height="72" rx="7" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.4"/>
+          <text x="346" y="223" text-anchor="middle" fill="#0C4A6E" font-size="10.2" font-weight="700">Dense Vector</text>
+          <text x="346" y="238" text-anchor="middle" fill="#475569" font-size="8.7">Bi-Encoder + Cosine</text>
+          <text x="346" y="252" text-anchor="middle" fill="#475569" font-size="8.7">Synonyms &amp; Intent</text>
+          <text x="346" y="267" text-anchor="middle" fill="#0284C7" font-size="8.6" font-weight="700">Top-50 Candidates</text>
+
+          <rect x="416" y="204" width="120" height="72" rx="7" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.4"/>
+          <text x="476" y="223" text-anchor="middle" fill="#0C4A6E" font-size="10.2" font-weight="700">Sparse Lexical</text>
+          <text x="476" y="238" text-anchor="middle" fill="#475569" font-size="8.7">BM25 / SPLADE</text>
+          <text x="476" y="252" text-anchor="middle" fill="#475569" font-size="8.7">Exact Codes &amp; IDs</text>
+          <text x="476" y="267" text-anchor="middle" fill="#0284C7" font-size="8.6" font-weight="700">Top-50 Candidates</text>
+
+          <!-- Dashed link from Index to Search -->
+          <path d="M 238 358 L 263 358 L 263 240 L 284 240" fill="none" stroke="#4F46E5" stroke-width="1.6" stroke-dasharray="4,3" marker-end="url(#arr-indigo)"/>
+
+          <!-- Merge into RRF -->
+          <path d="M 346 276 L 346 298 L 410 298 L 410 314" fill="none" stroke="#0284C7" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+          <path d="M 476 276 L 476 298 L 410 298" fill="none" stroke="#0284C7" stroke-width="1.8"/>
+
+          <rect x="286" y="316" width="250" height="86" rx="8" fill="#0369A1"/>
+          <text x="411" y="338" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">Reciprocal Rank Fusion (RRF)</text>
+          <text x="411" y="355" text-anchor="middle" fill="#BAE6FD" font-size="9.5" font-family="Cascadia Code, Consolas, monospace">RRF(d) = sum( 1 / (60 + rank(d)) )</text>
+          <text x="411" y="373" text-anchor="middle" fill="#E0F2FE" font-size="9">Fixes BM25 vs Cosine scale mismatch</text>
+          <text x="411" y="390" text-anchor="middle" fill="#FFFFFF" font-size="9.2" font-weight="700">Outputs Coarse Shortlist (Top 15–20)</text>
+
+          <!-- Connector Stage 2 -> Stage 3 -->
+          <path d="M 536 359 L 558 359 L 558 84 L 578 84" fill="none" stroke="#0284C7" stroke-width="2" marker-end="url(#arr-blue)"/>
+
+          <!-- STAGE 3 BACKGROUND -->
+          <rect x="566" y="6" width="252" height="412" rx="10" fill="#FEF3C7" stroke="#FDE68A" stroke-width="1.5"/>
+          <rect x="566" y="6" width="252" height="28" rx="10" fill="#D97706"/>
+          <rect x="566" y="22" width="252" height="12" fill="#D97706"/>
+          <text x="692" y="24" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">STAGE 3: POST-RETRIEVAL (PART 4)</text>
+
+          <!-- Re-Ranker -->
+          <rect x="580" y="48" width="224" height="82" rx="7" fill="#FFFFFF" stroke="#D97706" stroke-width="1.5"/>
+          <text x="692" y="67" text-anchor="middle" fill="#78350F" font-size="11" font-weight="700">Precision Re-Ranking</text>
+          <text x="692" y="83" text-anchor="middle" fill="#475569" font-size="9.2">Cross-Encoder (+25–40% precision)</text>
+          <text x="692" y="98" text-anchor="middle" fill="#475569" font-size="9.2">ColBERT Late Interaction (20–30ms)</text>
+          <text x="692" y="113" text-anchor="middle" fill="#B45309" font-size="9" font-weight="600">ARDS: Skip rerank if Top-1 confident</text>
+
+          <line x1="692" y1="130" x2="692" y2="154" stroke="#D97706" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+
+          <!-- Quality Gate -->
+          <rect x="580" y="156" width="224" height="80" rx="7" fill="#FFFFFF" stroke="#D97706" stroke-width="1.6"/>
+          <text x="692" y="175" text-anchor="middle" fill="#78350F" font-size="11" font-weight="700">Quality &amp; Confidence Gate</text>
+          <text x="692" y="191" text-anchor="middle" fill="#475569" font-size="9.1">CRAG: Correct / Ambiguous / Incorrect</text>
+          <text x="692" y="206" text-anchor="middle" fill="#475569" font-size="9.1">Self-RAG: [ISREL] [ISSUP] [ISUSE]</text>
+          <text x="692" y="221" text-anchor="middle" fill="#B45309" font-size="9" font-weight="600">RECOMP: Strip noisy sentences</text>
+
+          <!-- Low Confidence Branch -->
+          <line x1="692" y1="236" x2="692" y2="262" stroke="#E11D48" stroke-width="1.6" marker-end="url(#arr-rose)"/>
+          <rect x="580" y="264" width="224" height="50" rx="7" fill="#FFE4E6" stroke="#FB7185" stroke-width="1.4"/>
+          <text x="692" y="283" text-anchor="middle" fill="#9F1239" font-size="10.2" font-weight="700">Low Confidence Fallback</text>
+          <text x="692" y="299" text-anchor="middle" fill="#BE123C" font-size="9">Discard internal chunks -&gt; Web Search or Refusal</text>
+
+          <!-- High Confidence Context Box -->
+          <rect x="580" y="330" width="224" height="72" rx="8" fill="#B45309"/>
+          <text x="692" y="352" text-anchor="middle" fill="#FFFFFF" font-size="10.8" font-weight="700">Certified High-Signal Context</text>
+          <text x="692" y="369" text-anchor="middle" fill="#FEF3C7" font-size="9.2">Top 3–5 Chunks (beats Lost-in-Middle)</text>
+          <text x="692" y="385" text-anchor="middle" fill="#FDE68A" font-size="9">Parent-Expanded + Source Metadata</text>
+          <path d="M 804 196 L 812 196 L 812 366 L 806 366" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-emerald)"/>
+
+          <!-- Connector Stage 3 -> Stage 4 -->
+          <path d="M 804 366 L 827 366 L 827 92 L 848 92" fill="none" stroke="#7C3AED" stroke-width="2" marker-end="url(#arr-violet)"/>
+
+          <!-- STAGE 4 BACKGROUND -->
+          <rect x="836" y="6" width="278" height="412" rx="10" fill="#F3E8FF" stroke="#DDD6FE" stroke-width="1.5"/>
+          <rect x="836" y="6" width="278" height="28" rx="10" fill="#7C3AED"/>
+          <rect x="836" y="22" width="278" height="12" fill="#7C3AED"/>
+          <text x="975" y="24" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">STAGE 4: REASONING &amp; OUTPUT (PART 5)</text>
+
+          <!-- Reasoning Options -->
+          <rect x="850" y="48" width="250" height="68" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.5"/>
+          <text x="975" y="67" text-anchor="middle" fill="#4C1D95" font-size="10.5" font-weight="700">A. Standard Grounded Synthesis</text>
+          <text x="975" y="83" text-anchor="middle" fill="#475569" font-size="9">Single-pass LLM prompt with strict</text>
+          <text x="975" y="97" text-anchor="middle" fill="#475569" font-size="9">grounding rules (Fast: 0.5–2.0s)</text>
+
+          <rect x="850" y="128" width="250" height="78" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.5"/>
+          <text x="975" y="147" text-anchor="middle" fill="#4C1D95" font-size="10.5" font-weight="700">B. Agentic RAG (LangGraph)</text>
+          <text x="975" y="163" text-anchor="middle" fill="#475569" font-size="9">Evaluate -&gt; Rewrite Query -&gt; Loop</text>
+          <text x="975" y="177" text-anchor="middle" fill="#475569" font-size="9">Tool Calling (Vector + SQL + Web API)</text>
+          <text x="975" y="193" text-anchor="middle" fill="#7C3AED" font-size="8.8" font-weight="700">Max-3 Circuit Breaker prevents loops</text>
+
+          <rect x="850" y="218" width="250" height="76" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.5"/>
+          <text x="975" y="237" text-anchor="middle" fill="#4C1D95" font-size="10.5" font-weight="700">C. GraphRAG &amp; BookRAG</text>
+          <text x="975" y="253" text-anchor="middle" fill="#475569" font-size="9">GraphRAG: Leiden Communities + Map-Reduce</text>
+          <text x="975" y="267" text-anchor="middle" fill="#475569" font-size="9">BookRAG: Info Scents + PageRank + Skyline</text>
+          <text x="975" y="282" text-anchor="middle" fill="#7C3AED" font-size="8.8" font-weight="700">Global Themes &amp; Long Technical Manuals</text>
+
+          <!-- Retry Loop Arrow (clean visual badge back to Stage 2/3 boundary) -->
+          <path d="M 850 166 L 832 166 L 832 411 L 411 411 L 411 404" fill="none" stroke="#7C3AED" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-violet)"/>
+          <rect x="572" y="403" width="150" height="14" rx="4" fill="#F3E8FF" stroke="#C4B5FD" stroke-width="0.9"/>
+          <text x="647" y="413" text-anchor="middle" fill="#6D28D9" font-size="8" font-weight="700">Agentic Retry Loop (Max 3)</text>
+
+          <line x1="975" y1="294" x2="975" y2="316" stroke="#059669" stroke-width="2" marker-end="url(#arr-emerald)"/>
+
+          <!-- Final Output Box -->
+          <rect x="850" y="318" width="250" height="84" rx="10" fill="#059669"/>
+          <text x="975" y="342" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="800">Verified Grounded Answer</text>
+          <text x="975" y="361" text-anchor="middle" fill="#D1FAE5" font-size="9.5">- Auditable Source Citations &amp; Page Provenance</text>
+          <text x="975" y="376" text-anchor="middle" fill="#D1FAE5" font-size="9.5">- Zero Parametric Hallucination</text>
+          <text x="975" y="391" text-anchor="middle" fill="#A7F3D0" font-size="9" font-weight="700">- Component Metrics: Recall, MRR, Faithfulness</text>
+        </svg>
+      </div>
+    </div>
+
+    <!-- Bottom Strip: 6 Paradigms -->
+    <div class="grid-6">
+      <div class="mini-card" style="border-top-color:#64748B;">
+        <h4>1. Naive RAG</h4>
+        <div class="meta">100–500ms | $0.001–0.01</div>
+        <p>Single-pass fixed chunks + vector top-k. Simple FAQ lookup &amp; PoCs; misses exact codes.</p>
+      </div>
+      <div class="mini-card" style="border-top-color:#0284C7;">
+        <h4>2. Advanced RAG</h4>
+        <div class="meta">0.5–2.0s | $0.003–0.02</div>
+        <p>Adds Hybrid RRF, query transform, and Cross-Encoder (+25–40% precision). Production default.</p>
+      </div>
+      <div class="mini-card" style="border-top-color:#0D9488;">
+        <h4>3. Modular RAG</h4>
+        <div class="meta">0.5–3.0s | $0.01–0.05</div>
+        <p>LEGO-like swappable modules (routing, web fallback, verification) across multi-tenant data.</p>
+      </div>
+      <div class="mini-card" style="border-top-color:#7C3AED;">
+        <h4>4. Agentic RAG</h4>
+        <div class="meta">2–10s+ | $0.01–0.10</div>
+        <p>Cyclic state graphs that grade docs, rewrite queries, and call tools for multi-hop reasoning.</p>
+      </div>
+      <div class="mini-card" style="border-top-color:#C026D3;">
+        <h4>5. GraphRAG</h4>
+        <div class="meta">1–5s | $0.02–0.15</div>
+        <p>Entity graphs + Leiden community summaries for corpus-wide themes &amp; regulatory audits.</p>
+      </div>
+      <div class="mini-card" style="border-top-color:#059669;">
+        <h4>6. Adaptive RAG</h4>
+        <div class="meta">0.1–6s | Dynamic Cost</div>
+        <p>Entry classifier routes trivial queries to fast paths and hard ones to Agentic or Graph loops.</p>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span>Enterprise RAG Architectures &amp; Decision Guide | Modular Reference Visual Deck</span>
+    <span class="mono">Page 1 of 6 — Master Pipeline &amp; Taxonomy</span>
+  </footer>
+</section>
+
+<!-- =====================================================================
+     PAGE 2: RUNTIME EXECUTION SEQUENCE & 6-STEP MEMORIZATION ANCHOR
+     ===================================================================== -->
+<section class="page">
+  <header class="page-header">
+    <div>
+      <h2>Runtime Execution Sequence: What Happens When a User Asks a Question</h2>
+      <div class="sub">Chronological call flow showing how candidate volume narrows from thousands of chunks to 3–5 verified facts</div>
+    </div>
+    <span class="page-badge">Sequence &amp; Memorization</span>
+  </header>
+
+  <div class="content">
+    <div class="card" style="padding: 12px 14px;">
+      <div class="svg-wrap">
+        <svg viewBox="0 0 1120 395" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="seq-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F172A"/>
+            </marker>
+            <marker id="seq-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284C7"/>
+            </marker>
+            <marker id="seq-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+            </marker>
+            <marker id="seq-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#E11D48"/>
+            </marker>
+            <marker id="seq-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#7C3AED"/>
+            </marker>
+          </defs>
+
+          <!-- Actor Headers -->
+          <rect x="16" y="8" width="118" height="40" rx="8" fill="#0F172A"/>
+          <text x="75" y="25" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="700">User</text>
+          <text x="75" y="39" text-anchor="middle" fill="#94A3B8" font-size="8.5">Client / Chat UI</text>
+
+          <rect x="172" y="8" width="134" height="40" rx="8" fill="#4F46E5"/>
+          <text x="239" y="25" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="700">1. Intent Router</text>
+          <text x="239" y="39" text-anchor="middle" fill="#C7D2FE" font-size="8.5">Pure Decision Gate</text>
+
+          <rect x="344" y="8" width="138" height="40" rx="8" fill="#0284C7"/>
+          <text x="413" y="25" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="700">2. Query Transform</text>
+          <text x="413" y="39" text-anchor="middle" fill="#BAE6FD" font-size="8.5">Multi-Q / Sub-Q / HyDE</text>
+
+          <rect x="520" y="8" width="144" height="40" rx="8" fill="#0369A1"/>
+          <text x="592" y="25" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="700">3. Hybrid + RRF</text>
+          <text x="592" y="39" text-anchor="middle" fill="#BAE6FD" font-size="8.5">Dense + BM25 (k=60)</text>
+
+          <rect x="702" y="8" width="138" height="40" rx="8" fill="#D97706"/>
+          <text x="771" y="25" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="700">4. Re-Ranker</text>
+          <text x="771" y="39" text-anchor="middle" fill="#FEF3C7" font-size="8.5">Cross-Enc / ColBERT</text>
+
+          <rect x="878" y="8" width="106" height="40" rx="8" fill="#7C3AED"/>
+          <text x="931" y="25" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="700">5. Gate</text>
+          <text x="931" y="39" text-anchor="middle" fill="#EDE9FE" font-size="8.5">CRAG / Eval</text>
+
+          <rect x="1012" y="8" width="94" height="40" rx="8" fill="#059669"/>
+          <text x="1059" y="25" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="700">6. LLM</text>
+          <text x="1059" y="39" text-anchor="middle" fill="#D1FAE5" font-size="8.5">Synthesis</text>
+
+          <!-- Lifelines -->
+          <line x1="75" y1="48" x2="75" y2="386" stroke="#CBD5E1" stroke-width="2" stroke-dasharray="5,4"/>
+          <line x1="239" y1="48" x2="239" y2="386" stroke="#C7D2FE" stroke-width="2" stroke-dasharray="5,4"/>
+          <line x1="413" y1="48" x2="413" y2="386" stroke="#BAE6FD" stroke-width="2" stroke-dasharray="5,4"/>
+          <line x1="592" y1="48" x2="592" y2="386" stroke="#BAE6FD" stroke-width="2" stroke-dasharray="5,4"/>
+          <line x1="771" y1="48" x2="771" y2="386" stroke="#FDE68A" stroke-width="2" stroke-dasharray="5,4"/>
+          <line x1="931" y1="48" x2="931" y2="386" stroke="#DDD6FE" stroke-width="2" stroke-dasharray="5,4"/>
+          <line x1="1059" y1="48" x2="1059" y2="386" stroke="#A7F3D0" stroke-width="2" stroke-dasharray="5,4"/>
+
+          <!-- Step 1: User -> Router -->
+          <line x1="75" y1="76" x2="231" y2="76" stroke="#0F172A" stroke-width="2" marker-end="url(#seq-arrow)"/>
+          <rect x="96" y="60" width="122" height="14" rx="3" fill="#F8FAFC"/>
+          <text x="157" y="71" text-anchor="middle" fill="#0F172A" font-size="9.5" font-weight="700">1. Send Question (Q)</text>
+
+          <!-- Fast Exit Box -->
+          <rect x="64" y="90" width="192" height="44" rx="6" fill="#FFE4E6" stroke="#FDA4AF" stroke-width="1.2"/>
+          <text x="160" y="105" text-anchor="middle" fill="#9F1239" font-size="8.8" font-weight="700">FAST EXIT (Greeting / Off-Topic)</text>
+          <line x1="235" y1="120" x2="83" y2="120" stroke="#E11D48" stroke-width="1.8" stroke-dasharray="4,2" marker-end="url(#seq-rose)"/>
+          <text x="160" y="131" text-anchor="middle" fill="#BE123C" font-size="8.2">Direct Reply in 0ms (Skip Vector DB)</text>
+
+          <!-- Step 2: Router -> Query Transform -->
+          <line x1="239" y1="156" x2="405" y2="156" stroke="#0284C7" stroke-width="2" marker-end="url(#seq-blue)"/>
+          <rect x="256" y="140" width="142" height="14" rx="3" fill="#F8FAFC"/>
+          <text x="327" y="151" text-anchor="middle" fill="#0369A1" font-size="9.3" font-weight="700">2. Route Knowledge Query</text>
+
+          <!-- Step 3: Query Transform -> Hybrid Search -->
+          <line x1="413" y1="186" x2="584" y2="186" stroke="#0284C7" stroke-width="2" marker-end="url(#seq-blue)"/>
+          <rect x="424" y="170" width="156" height="14" rx="3" fill="#F8FAFC"/>
+          <text x="502" y="181" text-anchor="middle" fill="#0369A1" font-size="9.3" font-weight="700">3. Dispatch 1..N Queries</text>
+
+          <!-- Hybrid Search Note -->
+          <rect x="526" y="196" width="134" height="32" rx="5" fill="#E0F2FE" stroke="#7DD3FC"/>
+          <text x="593" y="210" text-anchor="middle" fill="#0C4A6E" font-size="8.6" font-weight="700">Parallel: Dense + BM25</text>
+          <text x="593" y="222" text-anchor="middle" fill="#0369A1" font-size="8.2">50 + 50 -&gt; RRF Top 15–20</text>
+
+          <!-- Step 4: Hybrid -> Re-Ranker -->
+          <line x1="592" y1="246" x2="763" y2="246" stroke="#0F172A" stroke-width="2" marker-end="url(#seq-arrow)"/>
+          <rect x="610" y="230" width="142" height="14" rx="3" fill="#F8FAFC"/>
+          <text x="681" y="241" text-anchor="middle" fill="#0F172A" font-size="9.3" font-weight="700">4. Coarse Pool (Top 20)</text>
+
+          <!-- Re-Ranker Note -->
+          <rect x="704" y="255" width="136" height="30" rx="5" fill="#FEF3C7" stroke="#FCD34D"/>
+          <text x="772" y="268" text-anchor="middle" fill="#78350F" font-size="8.5" font-weight="700">Joint Attention Scoring</text>
+          <text x="772" y="280" text-anchor="middle" fill="#B45309" font-size="8.2">Prunes 20 -&gt; Sharp Top 3–5</text>
+
+          <!-- Step 5: Re-Ranker -> Gate -->
+          <line x1="771" y1="300" x2="923" y2="300" stroke="#0F172A" stroke-width="2" marker-end="url(#seq-arrow)"/>
+          <rect x="790" y="285" width="122" height="14" rx="3" fill="#F8FAFC"/>
+          <text x="851" y="295" text-anchor="middle" fill="#0F172A" font-size="9.3" font-weight="700">5. Top 3–5 + Scores</text>
+
+          <!-- Agentic Loop Back -->
+          <rect x="400" y="314" width="544" height="28" rx="6" fill="#F3E8FF" stroke="#C4B5FD" stroke-width="1.2"/>
+          <line x1="928" y1="328" x2="421" y2="328" stroke="#7C3AED" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#seq-violet)"/>
+          <rect x="556" y="319" width="234" height="18" rx="4" fill="#FFFFFF"/>
+          <text x="673" y="331" text-anchor="middle" fill="#6D28D9" font-size="8.8" font-weight="700">IF WEAK / AMBIGUOUS: Rewrite Query &amp; Retry (Max 3)</text>
+
+          <!-- Step 6: Gate -> LLM -->
+          <line x1="931" y1="358" x2="1051" y2="358" stroke="#059669" stroke-width="2" marker-end="url(#seq-emerald)"/>
+          <text x="992" y="352" text-anchor="middle" fill="#047857" font-size="8.8" font-weight="700">6. Certified Context</text>
+
+          <!-- Final Response: LLM -> User -->
+          <line x1="1059" y1="378" x2="83" y2="378" stroke="#059669" stroke-width="2.4" marker-end="url(#seq-emerald)"/>
+          <rect x="440" y="366" width="268" height="18" rx="4" fill="#D1FAE5" stroke="#6EE7B7"/>
+          <text x="574" y="379" text-anchor="middle" fill="#065F46" font-size="9.4" font-weight="700">Grounded Answer + Citations (or Safe Refusal)</text>
+        </svg>
+      </div>
+    </div>
+
+    <!-- 6-Step Memorization Anchor Cards -->
+    <div class="grid-6">
+      <div class="step-card">
+        <span class="step-num" style="background:#4F46E5;">STEP 01</span>
+        <h4>Ingest &amp; Represent</h4>
+        <p>Parse PDFs cleanly, split along semantic boundaries, and attach document/section metadata offline.</p>
+        <div class="fix"><strong>Fixes:</strong> Broken tables &amp; fragmented facts.</div>
+      </div>
+      <div class="step-card">
+        <span class="step-num" style="background:#4338CA;">STEP 02</span>
+        <h4>Route First</h4>
+        <p>Classify intent and complexity at entry before paying for embeddings or vector search.</p>
+        <div class="fix"><strong>Fixes:</strong> Wasted latency &amp; cost on simple chat.</div>
+      </div>
+      <div class="step-card">
+        <span class="step-num" style="background:#0284C7;">STEP 03</span>
+        <h4>Transform Query</h4>
+        <p>Optionally expand wording (Multi-Query), split compound asks (Sub-Questions), or use HyDE.</p>
+        <div class="fix"><strong>Fixes:</strong> Vague prompts &amp; multi-part blind spots.</div>
+      </div>
+      <div class="step-card">
+        <span class="step-num" style="background:#0369A1;">STEP 04</span>
+        <h4>Hybrid + RRF</h4>
+        <p>Run Dense (meaning) + BM25 (exact IDs) in parallel; fuse by rank with RRF (k=60).</p>
+        <div class="fix"><strong>Fixes:</strong> Acronym blindness &amp; score mismatch.</div>
+      </div>
+      <div class="step-card">
+        <span class="step-num" style="background:#D97706;">STEP 05</span>
+        <h4>Re-Rank &amp; Gate</h4>
+        <p>Score Top 20 with a Cross-Encoder to Top 3–5; apply CRAG / threshold gate to prune noise.</p>
+        <div class="fix"><strong>Fixes:</strong> Lost-in-middle &amp; garbage-in hallucination.</div>
+      </div>
+      <div class="step-card">
+        <span class="step-num" style="background:#059669;">STEP 06</span>
+        <h4>Reason &amp; Cite</h4>
+        <p>Generate strictly from verified context — or escalate to Agentic loops / GraphRAG Map-Reduce.</p>
+        <div class="fix"><strong>Fixes:</strong> Multi-hop gaps &amp; unverifiable claims.</div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span>Enterprise RAG Architectures &amp; Decision Guide | Modular Reference Visual Deck</span>
+    <span class="mono">Page 2 of 6 — Runtime Execution Sequence</span>
+  </footer>
+</section>
+
+<!-- =====================================================================
+     PAGE 3: ALL 7 TYPES OF CHUNKING & CONTEXT REPRESENTATION (PART 2)
+     ===================================================================== -->
+<section class="page">
+  <header class="page-header indigo">
+    <div>
+      <h2>Types of Chunking &amp; Context Representation Visualized (Part 2)</h2>
+      <div class="sub">All 7 pre-retrieval chunking strategies from naive fixed slicing to structure-aware trees, late chunking, and parent-child decoupling</div>
+    </div>
+    <span class="page-badge">Part 2 — Chunking Types</span>
+  </header>
+
+  <div class="content" style="gap:9px;">
+    <!-- TOP ROW: 4 CORE SPLITTING TYPES -->
+    <div class="grid-4">
+      <!-- 1. Fixed-Size -->
+      <div class="chunk-card" style="border-top-color:#64748B;">
+        <div class="chunk-card-head">
+          <h4>1. Fixed-Size + Overlap</h4>
+          <span class="tag-pill" style="background:#F1F5F9; color:#475569;">Baseline</span>
+        </div>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 240 82" xmlns="http://www.w3.org/2000/svg">
+            <rect x="4" y="6" width="232" height="16" rx="3" fill="#F1F5F9" stroke="#CBD5E1"/>
+            <text x="120" y="17" text-anchor="middle" fill="#475569" font-size="7.8">Raw Text Stream (Token Counter: 500 tok / 10-20% overlap)</text>
+            <!-- Chunk 1 -->
+            <rect x="4" y="30" width="114" height="24" rx="4" fill="#E2E8F0" stroke="#64748B" stroke-width="1.2"/>
+            <text x="50" y="45" text-anchor="middle" fill="#0F172A" font-size="8.2" font-weight="700">Chunk N (500 tok)</text>
+            <!-- Overlap zone -->
+            <rect x="92" y="30" width="26" height="24" rx="3" fill="#FDE68A" stroke="#D97706" stroke-width="1"/>
+            <text x="105" y="45" text-anchor="middle" fill="#92400E" font-size="7" font-weight="700">ovlp</text>
+            <!-- Chunk 2 -->
+            <rect x="118" y="30" width="118" height="24" rx="4" fill="#E2E8F0" stroke="#64748B" stroke-width="1.2"/>
+            <text x="177" y="45" text-anchor="middle" fill="#0F172A" font-size="8.2" font-weight="700">Chunk N+1 (500 tok)</text>
+            <!-- Red scissor cut -->
+            <line x1="118" y1="24" x2="118" y2="60" stroke="#E11D48" stroke-width="1.5" stroke-dasharray="3,2"/>
+            <text x="120" y="74" text-anchor="middle" fill="#BE123C" font-size="7.8" font-weight="700">Risk: Cuts mid-sentence or splits table rows</text>
+          </svg>
+        </div>
+        <div class="chunk-desc">Counts tokens rigidly (e.g., BPE) and slices at fixed lengths with a 10–20% sliding window overlap. Fast, but ignores grammar and layout.</div>
+        <div class="chunk-foot"><span><strong>Cost:</strong> Negligible</span><span><strong>Precision:</strong> Moderate</span></div>
+      </div>
+
+      <!-- 2. Recursive Character -->
+      <div class="chunk-card" style="border-top-color:#0284C7;">
+        <div class="chunk-card-head">
+          <h4>2. Recursive Character</h4>
+          <span class="tag-pill" style="background:#E0F2FE; color:#0369A1;">Default</span>
+        </div>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 240 82" xmlns="http://www.w3.org/2000/svg">
+            <rect x="4" y="6" width="52" height="26" rx="5" fill="#0284C7"/>
+            <text x="30" y="18" text-anchor="middle" fill="#FFFFFF" font-size="8.2" font-weight="700">\n\n</text>
+            <text x="30" y="28" text-anchor="middle" fill="#BAE6FD" font-size="6.8">Paragraphs</text>
+
+            <text x="61" y="22" fill="#0284C7" font-size="10" font-weight="700">-&gt;</text>
+
+            <rect x="72" y="6" width="44" height="26" rx="5" fill="#0369A1"/>
+            <text x="94" y="18" text-anchor="middle" fill="#FFFFFF" font-size="8.2" font-weight="700">\n</text>
+            <text x="94" y="28" text-anchor="middle" fill="#BAE6FD" font-size="6.8">Lines</text>
+
+            <text x="121" y="22" fill="#0284C7" font-size="10" font-weight="700">-&gt;</text>
+
+            <rect x="132" y="6" width="48" height="26" rx="5" fill="#0EA5E9"/>
+            <text x="156" y="18" text-anchor="middle" fill="#FFFFFF" font-size="8.2" font-weight="700">". "</text>
+            <text x="156" y="28" text-anchor="middle" fill="#E0F2FE" font-size="6.8">Sentences</text>
+
+            <text x="184" y="22" fill="#0284C7" font-size="10" font-weight="700">-&gt;</text>
+
+            <rect x="195" y="6" width="41" height="26" rx="5" fill="#7DD3FC"/>
+            <text x="215" y="18" text-anchor="middle" fill="#0C4A6E" font-size="8" font-weight="700">" "</text>
+            <text x="215" y="28" text-anchor="middle" fill="#0C4A6E" font-size="6.8">Words</text>
+
+            <rect x="4" y="42" width="110" height="22" rx="4" fill="#E0F2FE" stroke="#38BDF8"/>
+            <text x="59" y="56" text-anchor="middle" fill="#0C4A6E" font-size="8" font-weight="700">Intact Paragraph / Sent.</text>
+            <rect x="122" y="42" width="114" height="22" rx="4" fill="#E0F2FE" stroke="#38BDF8"/>
+            <text x="179" y="56" text-anchor="middle" fill="#0C4A6E" font-size="8" font-weight="700">Intact Paragraph / Sent.</text>
+            <text x="120" y="76" text-anchor="middle" fill="#0369A1" font-size="7.6" font-weight="600">Target: 300–500 tok | Keeps sentences whole</text>
+          </svg>
+        </div>
+        <div class="chunk-desc">Tries separators in priority order (<span class="mono">\n\n, \n, ". ", " "</span>). Only falls back to smaller separators if a block exceeds target size.</div>
+        <div class="chunk-foot"><span><strong>Cost:</strong> Very Low</span><span><strong>Precision:</strong> Good</span></div>
+      </div>
+
+      <!-- 3. Semantic Chunking -->
+      <div class="chunk-card" style="border-top-color:#7C3AED;">
+        <div class="chunk-card-head">
+          <h4>3. Semantic Chunking</h4>
+          <span class="tag-pill" style="background:#F3E8FF; color:#6D28D9;">Topic-Driven</span>
+        </div>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 240 82" xmlns="http://www.w3.org/2000/svg">
+            <!-- Axes -->
+            <line x1="12" y1="54" x2="232" y2="54" stroke="#CBD5E1" stroke-width="1"/>
+            <!-- Threshold line -->
+            <line x1="12" y1="24" x2="232" y2="24" stroke="#E11D48" stroke-width="1" stroke-dasharray="3,2"/>
+            <text x="230" y="21" text-anchor="end" fill="#E11D48" font-size="6.8" font-weight="700">95th pct threshold</text>
+            <!-- Cosine Distance curve -->
+            <polyline points="20,48 52,44 84,47 118,12 152,45 186,42 220,46" fill="none" stroke="#7C3AED" stroke-width="2.2"/>
+            <!-- Spike dot + cut line -->
+            <circle cx="118" cy="12" r="4" fill="#E11D48"/>
+            <line x1="118" y1="16" x2="118" y2="66" stroke="#E11D48" stroke-width="1.4" stroke-dasharray="2,2"/>
+            <!-- Topic labels -->
+            <rect x="16" y="58" width="96" height="16" rx="3" fill="#F3E8FF"/>
+            <text x="64" y="69" text-anchor="middle" fill="#5B21B6" font-size="7.6" font-weight="700">Topic A (s1..s3)</text>
+            <rect x="124" y="58" width="104" height="16" rx="3" fill="#EDE9FE"/>
+            <text x="176" y="69" text-anchor="middle" fill="#5B21B6" font-size="7.6" font-weight="700">Topic B (s4..s6)</text>
+          </svg>
+        </div>
+        <div class="chunk-desc">Embeds every sentence and measures cosine distance <span class="mono">1 - cos(e_i, e_i+1)</span>. Cuts only when distance spikes above the 90th–95th percentile.</div>
+        <div class="chunk-foot"><span><strong>Cost:</strong> Moderate</span><span><strong>Gain:</strong> +70% faith.</span></div>
+      </div>
+
+      <!-- 4. Layout-Aware Parsing -->
+      <div class="chunk-card" style="border-top-color:#D97706;">
+        <div class="chunk-card-head">
+          <h4>4. Layout-Aware Parsing</h4>
+          <span class="tag-pill" style="background:#FEF3C7; color:#92400E;">Vision PDF</span>
+        </div>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 240 82" xmlns="http://www.w3.org/2000/svg">
+            <!-- PDF Page Mock -->
+            <rect x="8" y="4" width="102" height="74" rx="4" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.3"/>
+            <rect x="14" y="10" width="90" height="11" rx="2" fill="#F59E0B"/>
+            <text x="59" y="18" text-anchor="middle" fill="#FFFFFF" font-size="7" font-weight="700">H1 Title Block</text>
+            <rect x="14" y="25" width="42" height="22" rx="2" fill="#E0F2FE" stroke="#38BDF8" stroke-width="0.8"/>
+            <text x="35" y="38" text-anchor="middle" fill="#0369A1" font-size="6.8" font-weight="700">Text Col</text>
+            <rect x="60" y="25" width="44" height="22" rx="2" fill="#D1FAE5" stroke="#34D399" stroke-width="0.8"/>
+            <text x="82" y="38" text-anchor="middle" fill="#065F46" font-size="6.8" font-weight="700">Table</text>
+            <rect x="14" y="51" width="90" height="21" rx="2" fill="#F3E8FF" stroke="#C084FC" stroke-width="0.8"/>
+            <text x="59" y="64" text-anchor="middle" fill="#6D28D9" font-size="6.8" font-weight="700">Figure / Caption</text>
+
+            <text x="122" y="44" text-anchor="middle" fill="#D97706" font-size="11" font-weight="800">-&gt;</text>
+
+            <!-- Structured Markdown Output -->
+            <rect x="136" y="8" width="98" height="66" rx="5" fill="#0F172A"/>
+            <text x="144" y="23" fill="#FBBF24" font-size="7.6" font-family="Cascadia Code, Consolas, monospace"># Section 16b</text>
+            <text x="144" y="35" fill="#E2E8F0" font-size="7.3" font-family="Cascadia Code, Consolas, monospace">## Work Limits</text>
+            <text x="144" y="48" fill="#34D399" font-size="7.2" font-family="Cascadia Code, Consolas, monospace">| Type | Days |</text>
+            <text x="144" y="59" fill="#34D399" font-size="7.2" font-family="Cascadia Code, Consolas, monospace">| Full | 140  |</text>
+            <text x="144" y="69" fill="#94A3B8" font-size="6.8">MinerU / Docling</text>
+          </svg>
+        </div>
+        <div class="chunk-desc">Vision models segment pages into typed blocks (Title, Text, Table, Image), keeping reading order and turning tables into clean Markdown/HTML.</div>
+        <div class="chunk-foot"><span><strong>Cost:</strong> High (Vision)</span><span><strong>Precision:</strong> Very High</span></div>
+      </div>
+    </div>
+
+    <!-- MIDDLE ROW: 3 ADVANCED CONTEXT-PRESERVING ARCHITECTURES -->
+    <div class="grid-3">
+      <!-- 5. BookIndex -->
+      <div class="chunk-card" style="border-top-color:#EA580C;">
+        <div class="chunk-card-head">
+          <h4>5. Hierarchical BookIndex (Tree + KG)</h4>
+          <span class="tag-pill" style="background:#FFEDD5; color:#9A3412;">State-of-the-Art</span>
+        </div>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 326 88" xmlns="http://www.w3.org/2000/svg">
+            <!-- Tree Side -->
+            <rect x="4" y="4" width="132" height="80" rx="6" fill="#FFF7ED" stroke="#FDBA74"/>
+            <text x="70" y="17" text-anchor="middle" fill="#9A3412" font-size="8.2" font-weight="700">Layout Tree (T)</text>
+            <rect x="46" y="23" width="48" height="14" rx="3" fill="#EA580C"/>
+            <text x="70" y="33" text-anchor="middle" fill="#FFFFFF" font-size="7.5" font-weight="700">H1 Root</text>
+            <line x1="70" y1="37" x2="38" y2="48" stroke="#EA580C" stroke-width="1.2"/>
+            <line x1="70" y1="37" x2="102" y2="48" stroke="#EA580C" stroke-width="1.2"/>
+            <rect x="14" y="48" width="48" height="14" rx="3" fill="#FB923C"/>
+            <text x="38" y="58" text-anchor="middle" fill="#FFFFFF" font-size="7.2" font-weight="700">H2 Sec</text>
+            <rect x="78" y="48" width="48" height="14" rx="3" fill="#FB923C"/>
+            <text x="102" y="58" text-anchor="middle" fill="#FFFFFF" font-size="7.2" font-weight="700">H2 Table</text>
+            <text x="70" y="76" text-anchor="middle" fill="#9A3412" font-size="7.2">Leaf = Text / Table / Fig</text>
+
+            <!-- Bipartite GT-Links -->
+            <line x1="136" y1="34" x2="190" y2="34" stroke="#4F46E5" stroke-width="1.4" stroke-dasharray="3,2"/>
+            <line x1="136" y1="54" x2="190" y2="54" stroke="#4F46E5" stroke-width="1.4" stroke-dasharray="3,2"/>
+            <rect x="142" y="37" width="42" height="14" rx="3" fill="#4F46E5"/>
+            <text x="163" y="47" text-anchor="middle" fill="#FFFFFF" font-size="7.2" font-weight="700">GT-Links</text>
+
+            <!-- Graph Side -->
+            <rect x="190" y="4" width="132" height="80" rx="6" fill="#EEF2FF" stroke="#A5B4FC"/>
+            <text x="256" y="17" text-anchor="middle" fill="#312E81" font-size="8.2" font-weight="700">Entity Graph (G)</text>
+            <circle cx="222" cy="42" r="11" fill="#4F46E5"/>
+            <text x="222" y="45" text-anchor="middle" fill="#FFFFFF" font-size="7" font-weight="700">E1</text>
+            <circle cx="288" cy="36" r="11" fill="#6366F1"/>
+            <text x="288" y="39" text-anchor="middle" fill="#FFFFFF" font-size="7" font-weight="700">E2</text>
+            <circle cx="262" cy="64" r="11" fill="#818CF8"/>
+            <text x="262" y="67" text-anchor="middle" fill="#FFFFFF" font-size="7" font-weight="700">E3</text>
+            <line x1="233" y1="40" x2="277" y2="37" stroke="#312E81" stroke-width="1.2"/>
+            <line x1="231" y1="48" x2="253" y2="58" stroke="#312E81" stroke-width="1.2"/>
+            <line x1="281" y1="45" x2="269" y2="56" stroke="#312E81" stroke-width="1.2"/>
+          </svg>
+        </div>
+        <div class="chunk-desc">Unifies a hierarchical layout tree (<span class="mono">H1-&gt;H2-&gt;H3</span>) with a resolved entity graph via a bipartite <strong>GT-Links</strong> matrix for multi-modal technical manuals.</div>
+        <div class="chunk-foot"><span><strong>Cost:</strong> Very High</span><span><strong>Risk:</strong> Slow on multi-GB corpora</span></div>
+      </div>
+
+      <!-- 6. Contextual Retrieval vs Late Chunking -->
+      <div class="chunk-card" style="border-top-color:#4F46E5;">
+        <div class="chunk-card-head">
+          <h4>6. Contextual Retrieval vs. Late Chunking</h4>
+          <span class="tag-pill" style="background:#EEF2FF; color:#3730A3;">Doc-Aware</span>
+        </div>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 326 88" xmlns="http://www.w3.org/2000/svg">
+            <!-- Row 1: Contextual Retrieval -->
+            <rect x="4" y="4" width="318" height="38" rx="5" fill="#FEF3C7" stroke="#FCD34D"/>
+            <text x="12" y="16" fill="#78350F" font-size="8" font-weight="700">A. Contextual Retrieval (Pre-Embedding LLM Prefix)</text>
+            <rect x="12" y="21" width="128" height="16" rx="3" fill="#F59E0B"/>
+            <text x="76" y="32" text-anchor="middle" fill="#FFFFFF" font-size="7.2" font-weight="700">[50–100w LLM Doc Summary]</text>
+            <text x="147" y="32" text-anchor="middle" fill="#78350F" font-size="9" font-weight="700">+</text>
+            <rect x="155" y="21" width="84" height="16" rx="3" fill="#FFFFFF" stroke="#D97706"/>
+            <text x="197" y="32" text-anchor="middle" fill="#0F172A" font-size="7.2" font-weight="600">Chunk Text</text>
+            <text x="249" y="32" text-anchor="middle" fill="#78350F" font-size="8.5" font-weight="700">-&gt;</text>
+            <rect x="260" y="21" width="54" height="16" rx="3" fill="#78350F"/>
+            <text x="287" y="32" text-anchor="middle" fill="#FFFFFF" font-size="7.2" font-weight="700">Embed</text>
+
+            <!-- Row 2: Late Chunking -->
+            <rect x="4" y="46" width="318" height="38" rx="5" fill="#EEF2FF" stroke="#A5B4FC"/>
+            <text x="12" y="58" fill="#312E81" font-size="8" font-weight="700">B. Late Chunking (Post-Attention Token Pooling)</text>
+            <rect x="12" y="63" width="96" height="16" rx="3" fill="#4F46E5"/>
+            <text x="60" y="74" text-anchor="middle" fill="#FFFFFF" font-size="7.2" font-weight="700">Full 8k-Tok Doc</text>
+            <text x="116" y="74" text-anchor="middle" fill="#4F46E5" font-size="8.5" font-weight="700">-&gt;</text>
+            <rect x="124" y="63" width="92" height="16" rx="3" fill="#6366F1"/>
+            <text x="170" y="74" text-anchor="middle" fill="#FFFFFF" font-size="7.2" font-weight="700">Self-Attention</text>
+            <text x="224" y="74" text-anchor="middle" fill="#4F46E5" font-size="8.5" font-weight="700">-&gt;</text>
+            <rect x="232" y="63" width="82" height="16" rx="3" fill="#312E81"/>
+            <text x="273" y="74" text-anchor="middle" fill="#FFFFFF" font-size="7.2" font-weight="700">Slice &amp; Pool</text>
+          </svg>
+        </div>
+        <div class="chunk-desc">Both prevent orphaned chunks: <strong>Contextual</strong> prepends an LLM summary (higher ingestion bill); <strong>Late Chunking</strong> pools token vectors after full-doc attention (zero LLM cost).</div>
+        <div class="chunk-foot"><span><strong>Contextual:</strong> Very High prec.</span><span><strong>Late:</strong> 1x storage</span></div>
+      </div>
+
+      <!-- 7. Small-to-Big / Parent-Document / Sentence-Window -->
+      <div class="chunk-card" style="border-top-color:#059669;">
+        <div class="chunk-card-head">
+          <h4>7. Small-to-Big (Parent &amp; Window)</h4>
+          <span class="tag-pill" style="background:#D1FAE5; color:#065F46;">Decoupled</span>
+        </div>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 326 88" xmlns="http://www.w3.org/2000/svg">
+            <rect x="4" y="4" width="102" height="80" rx="6" fill="#EEF2FF" stroke="#818CF8"/>
+            <text x="55" y="18" text-anchor="middle" fill="#312E81" font-size="8" font-weight="700">SEARCH (Small)</text>
+            <rect x="14" y="25" width="82" height="18" rx="4" fill="#4F46E5"/>
+            <text x="55" y="37" text-anchor="middle" fill="#FFFFFF" font-size="7.5" font-weight="700">Child (200 tok)</text>
+            <text x="55" y="55" text-anchor="middle" fill="#475569" font-size="7.2">or single sentence</text>
+            <text x="55" y="72" text-anchor="middle" fill="#4F46E5" font-size="7.2" font-weight="700">Sharp vector match</text>
+
+            <text x="118" y="47" text-anchor="middle" fill="#059669" font-size="11" font-weight="800">-&gt;</text>
+
+            <rect x="130" y="4" width="122" height="80" rx="6" fill="#ECFDF5" stroke="#34D399"/>
+            <text x="191" y="18" text-anchor="middle" fill="#065F46" font-size="8" font-weight="700">EXPAND (Big)</text>
+            <rect x="140" y="25" width="102" height="22" rx="4" fill="#059669"/>
+            <text x="191" y="39" text-anchor="middle" fill="#FFFFFF" font-size="7.5" font-weight="700">Parent (1,200 tok)</text>
+            <text x="191" y="60" text-anchor="middle" fill="#047857" font-size="7.2">or +/- N neighbor sents</text>
+            <text x="191" y="74" text-anchor="middle" fill="#065F46" font-size="7.2" font-weight="700">Full surrounding rules</text>
+
+            <text x="263" y="47" text-anchor="middle" fill="#059669" font-size="11" font-weight="800">-&gt;</text>
+
+            <rect x="274" y="16" width="48" height="56" rx="7" fill="#0F172A"/>
+            <text x="298" y="42" text-anchor="middle" fill="#FFFFFF" font-size="8.5" font-weight="700">LLM</text>
+            <text x="298" y="54" text-anchor="middle" fill="#34D399" font-size="7">Prompt</text>
+          </svg>
+        </div>
+        <div class="chunk-desc">Solves the chunk-size paradox: index small children (or single sentences) for pinpoint search, then swap in the full parent block (or <span class="mono">+/- N</span> sentence window) for generation.</div>
+        <div class="chunk-foot"><span><strong>Storage:</strong> 1.5x–2.0x</span><span><strong>Context:</strong> Excellent</span></div>
+      </div>
+    </div>
+
+    <!-- BOTTOM: COMPLETE CHUNKING SELECTION SUMMARY TABLE -->
+    <div class="card" style="padding: 8px 11px;">
+      <table class="compact">
+        <thead>
+          <tr>
+            <th>Chunking Strategy</th>
+            <th>Preprocessing Cost</th>
+            <th>Storage</th>
+            <th>Precision / Context</th>
+            <th>Best Fit &amp; Primary Failure Mode</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. Fixed-Size + Overlap</strong></td>
+            <td>Negligible (CPU)</td>
+            <td>1x vectors</td>
+            <td>Moderate / Low</td>
+            <td>Quick baselines; <em>fails by slicing mid-sentence and shattering tables</em>.</td>
+          </tr>
+          <tr>
+            <td><strong>2. Recursive Character</strong></td>
+            <td>Very Low (CPU rules)</td>
+            <td>1x vectors</td>
+            <td>Good / Good</td>
+            <td>General prose &amp; FAQs (300–500 tok); <em>fails on complex multi-column PDFs &amp; tables</em>.</td>
+          </tr>
+          <tr>
+            <td><strong>3. Semantic Chunking</strong></td>
+            <td>Moderate (embeddings)</td>
+            <td>1.1x – 1.3x</td>
+            <td>High / High</td>
+            <td>Research papers &amp; narrative reports (+70% faithfulness); <em>risk of runaway lengths on uniform text</em>.</td>
+          </tr>
+          <tr>
+            <td><strong>4. Layout-Aware (MinerU)</strong></td>
+            <td>High (OCR + Vision)</td>
+            <td>1.2x + tables</td>
+            <td>Very High / Very High</td>
+            <td>Legal contracts, SEC filings, tabular manuals; <em>risk of layout misclassification</em>.</td>
+          </tr>
+          <tr>
+            <td><strong>5. BookIndex / 6. Contextual / Late</strong></td>
+            <td>Moderate – Very High</td>
+            <td>1x – High (Graph)</td>
+            <td>Very High – SOTA</td>
+            <td>Document-level awareness &amp; cross-chapter links; <em>higher ingestion cost or specialized encoders</em>.</td>
+          </tr>
+          <tr>
+            <td><strong>7. Small-to-Big / Parent-Doc</strong></td>
+            <td>Low – Moderate</td>
+            <td>1.5x – 2.0x</td>
+            <td>Very High / Excellent</td>
+            <td>Production default for high-accuracy Q&amp;A; <em>deduplicate parent_ids to prevent prompt bloat</em>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span>Enterprise RAG Architectures &amp; Decision Guide | Modular Reference Visual Deck</span>
+    <span class="mono">Page 3 of 6 — Types of Chunking &amp; Context Representation</span>
+  </footer>
+</section>
+
+<!-- =====================================================================
+     PAGE 4: INTRA-RETRIEVAL & POST-RETRIEVAL MECHANICS (PARTS 3 & 4)
+     ===================================================================== -->
+<section class="page">
+  <header class="page-header amber">
+    <div>
+      <h2>Search &amp; Refinement Mechanics: Hybrid RRF, Query Transforms, Re-Ranking &amp; CRAG</h2>
+      <div class="sub">How Intra-Retrieval (Part 3) and Post-Retrieval (Part 4) maximize recall first and precision second</div>
+    </div>
+    <span class="page-badge">Parts 3 &amp; 4 Deep Dive</span>
+  </header>
+
+  <div class="content">
+    <div class="grid-2" style="flex:1;">
+      <!-- LEFT PANEL: PART 3 INTRA-RETRIEVAL -->
+      <div class="card" style="display:flex; flex-direction:column; gap:9px;">
+        <div class="card-title" style="color:#0284C7; margin-bottom:0;">
+          <span>A. Intra-Retrieval &amp; Query Orchestration (Part 3)</span>
+          <span class="mono" style="font-size:8.5px; color:#64748B;">Coarse Recall Engine</span>
+        </div>
+
+        <div class="svg-wrap">
+          <svg viewBox="0 0 520 230" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="p4-bl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284C7"/>
+              </marker>
+            </defs>
+
+            <!-- Hybrid RRF -->
+            <rect x="4" y="4" width="512" height="96" rx="8" fill="#E0F2FE" stroke="#BAE6FD"/>
+            <text x="16" y="21" fill="#0C4A6E" font-size="10" font-weight="700">1. Hybrid Search + Reciprocal Rank Fusion (The Production Default)</text>
+
+            <rect x="16" y="30" width="144" height="60" rx="6" fill="#FFFFFF" stroke="#0284C7"/>
+            <text x="88" y="46" text-anchor="middle" fill="#0369A1" font-size="9.2" font-weight="700">Dense Vector [-1, 1]</text>
+            <text x="88" y="59" text-anchor="middle" fill="#475569" font-size="8.2">HNSW Cosine Similarity</text>
+            <text x="88" y="71" text-anchor="middle" fill="#059669" font-size="8">+ Synonyms &amp; Intent</text>
+            <text x="88" y="83" text-anchor="middle" fill="#E11D48" font-size="8">- Misses "Form SG-402"</text>
+
+            <rect x="172" y="30" width="144" height="60" rx="6" fill="#FFFFFF" stroke="#0284C7"/>
+            <text x="244" y="46" text-anchor="middle" fill="#0369A1" font-size="9.2" font-weight="700">BM25 / SPLADE [4..45+]</text>
+            <text x="244" y="59" text-anchor="middle" fill="#475569" font-size="8.2">TF-IDF + Learned Expansion</text>
+            <text x="244" y="71" text-anchor="middle" fill="#059669" font-size="8">+ Exact IDs &amp; Acronyms</text>
+            <text x="244" y="83" text-anchor="middle" fill="#E11D48" font-size="8">- Blind to paraphrasing</text>
+
+            <line x1="316" y1="60" x2="342" y2="60" stroke="#0284C7" stroke-width="2" marker-end="url(#p4-bl)"/>
+
+            <rect x="346" y="30" width="158" height="60" rx="6" fill="#0369A1"/>
+            <text x="425" y="47" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="700">RRF Fusion (k=60)</text>
+            <text x="425" y="61" text-anchor="middle" fill="#BAE6FD" font-size="8.6" font-family="Cascadia Code, Consolas, monospace">1/(60+r1) + 1/(60+r2)</text>
+            <text x="425" y="74" text-anchor="middle" fill="#E0F2FE" font-size="8">Beats score scale mismatch</text>
+            <text x="425" y="85" text-anchor="middle" fill="#FFFFFF" font-size="7.8" font-weight="600">(or Convex 0.6/0.4 Min-Max)</text>
+
+            <!-- Query Transformations -->
+            <rect x="4" y="110" width="512" height="116" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+            <text x="16" y="128" fill="#0F172A" font-size="10" font-weight="700">2. Query Transformation &amp; Expansion Techniques (Before Search)</text>
+
+            <rect x="16" y="138" width="156" height="78" rx="6" fill="#FFFFFF" stroke="#0284C7"/>
+            <text x="94" y="154" text-anchor="middle" fill="#0369A1" font-size="9.1" font-weight="700">Multi-Query Expansion</text>
+            <text x="94" y="168" text-anchor="middle" fill="#475569" font-size="8.1">Q -&gt; LLM creates 3–5 phrasings</text>
+            <text x="94" y="180" text-anchor="middle" fill="#475569" font-size="8.1">-&gt; Parallel search -&gt; RRF merge</text>
+            <text x="94" y="196" text-anchor="middle" fill="#0284C7" font-size="7.9" font-weight="700">400ms–1.0s | Nx DB load</text>
+            <text x="94" y="208" text-anchor="middle" fill="#64748B" font-size="7.7">Fixes vague user wording</text>
+
+            <rect x="182" y="138" width="156" height="78" rx="6" fill="#FFFFFF" stroke="#0284C7"/>
+            <text x="260" y="154" text-anchor="middle" fill="#0369A1" font-size="9.1" font-weight="700">Sub-Question Decomp</text>
+            <text x="260" y="168" text-anchor="middle" fill="#475569" font-size="8.1">Split compound Q into atomic</text>
+            <text x="260" y="180" text-anchor="middle" fill="#475569" font-size="8.1">single-hop Q1, Q2 -&gt; combine</text>
+            <text x="260" y="196" text-anchor="middle" fill="#0284C7" font-size="7.9" font-weight="700">1.0s–3.0s | Multi-hop ace</text>
+            <text x="260" y="208" text-anchor="middle" fill="#64748B" font-size="7.7">Ex: Compare Undergrad vs Grad</text>
+
+            <rect x="348" y="138" width="156" height="78" rx="6" fill="#FFFFFF" stroke="#0284C7"/>
+            <text x="426" y="154" text-anchor="middle" fill="#0369A1" font-size="9.1" font-weight="700">HyDE &amp; Reverse HyDE</text>
+            <text x="426" y="168" text-anchor="middle" fill="#475569" font-size="8.1">Hallucinate hypothetical answer</text>
+            <text x="426" y="180" text-anchor="middle" fill="#475569" font-size="8.1">passage -&gt; doc-to-doc search</text>
+            <text x="426" y="196" text-anchor="middle" fill="#0284C7" font-size="7.9" font-weight="700">600ms–1.5s | Drift risk</text>
+            <text x="426" y="208" text-anchor="middle" fill="#64748B" font-size="7.7">Reverse: Offline synth Qs</text>
+          </svg>
+        </div>
+
+        <!-- Query Expansion & Deviation (Drift) Control Visual -->
+        <div style="background:#FFF1F2; border:1px solid #FECDD3; border-left:4px solid #E11D48; border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:6px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-size:9.5px; font-weight:700; color:#9F1239;">3. Query Expansion Flow &amp; Managing Deviation (Drift Control)</span>
+            <span class="mono" style="font-size:7.8px; color:#BE123C; font-weight:700;">PREVENT OFF-TOPIC DRIFT</span>
+          </div>
+          <div class="svg-wrap">
+            <svg viewBox="0 0 496 64" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <marker id="dr-sl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+                </marker>
+                <marker id="dr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+                </marker>
+              </defs>
+              <rect x="2" y="12" width="84" height="40" rx="6" fill="#0F172A"/>
+              <text x="44" y="29" text-anchor="middle" fill="#FFFFFF" font-size="8.2" font-weight="700">Original Q</text>
+              <text x="44" y="42" text-anchor="middle" fill="#38BDF8" font-size="7.2">Anchor Intent</text>
+
+              <line x1="86" y1="32" x2="108" y2="32" stroke="#475569" stroke-width="1.5" marker-end="url(#dr-sl)"/>
+
+              <rect x="111" y="4" width="114" height="56" rx="6" fill="#FFFFFF" stroke="#0284C7"/>
+              <text x="168" y="18" text-anchor="middle" fill="#0369A1" font-size="8" font-weight="700">Expand (Q + Q1..Q5)</text>
+              <text x="168" y="30" text-anchor="middle" fill="#475569" font-size="7.2">Keep Q in pool always</text>
+              <text x="168" y="42" text-anchor="middle" fill="#E11D48" font-size="7.2" font-weight="600">Risk: HyDE / Q4 drifts</text>
+              <text x="168" y="53" text-anchor="middle" fill="#64748B" font-size="7">into wrong corpus area</text>
+
+              <line x1="225" y1="32" x2="246" y2="32" stroke="#475569" stroke-width="1.5" marker-end="url(#dr-sl)"/>
+
+              <rect x="249" y="4" width="114" height="56" rx="6" fill="#FFFFFF" stroke="#D97706"/>
+              <text x="306" y="18" text-anchor="middle" fill="#92400E" font-size="8" font-weight="700">RRF Consensus Vote</text>
+              <text x="306" y="30" text-anchor="middle" fill="#475569" font-size="7.2">Deduplicate &amp; rank-fuse</text>
+              <text x="306" y="42" text-anchor="middle" fill="#059669" font-size="7.2" font-weight="600">1 drifted Q cannot win</text>
+              <text x="306" y="53" text-anchor="middle" fill="#64748B" font-size="7">over multi-query hits</text>
+
+              <line x1="363" y1="32" x2="384" y2="32" stroke="#059669" stroke-width="1.5" marker-end="url(#dr-em)"/>
+
+              <rect x="387" y="4" width="107" height="56" rx="6" fill="#059669"/>
+              <text x="440" y="19" text-anchor="middle" fill="#FFFFFF" font-size="8" font-weight="700">Re-Rank vs. Q</text>
+              <text x="440" y="32" text-anchor="middle" fill="#D1FAE5" font-size="7.2">Cross-Encoder scores</text>
+              <text x="440" y="43" text-anchor="middle" fill="#D1FAE5" font-size="7.2">against Original Q only</text>
+              <text x="440" y="54" text-anchor="middle" fill="#FFFFFF" font-size="7" font-weight="700">+ CRAG cuts drift</text>
+            </svg>
+          </div>
+          <div style="font-size:8.1px; color:#334155; line-height:1.35;">
+            <strong>4 Rules to Control Deviation:</strong> (1) Always include raw <strong>Q</strong> in search; (2) Use <strong>RRF</strong> so outlier expansions get outvoted; (3) Re-rank against <strong>original Q</strong> (never against hallucinated HyDE text); (4) Skip expansion on simple queries via an <strong>Adaptive Router</strong>.
+          </div>
+        </div>
+
+        <table class="compact" style="margin-top:auto;">
+          <thead>
+            <tr>
+              <th>Retrieval Method</th>
+              <th>Latency</th>
+              <th>Exact IDs</th>
+              <th>Semantic</th>
+              <th>Operational Risk</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Dense Only</strong></td>
+              <td>50–150ms</td>
+              <td>Poor</td>
+              <td>Excellent</td>
+              <td>Misses alphanumeric codes</td>
+            </tr>
+            <tr>
+              <td><strong>BM25 Only</strong></td>
+              <td>10–50ms</td>
+              <td>Perfect</td>
+              <td>None</td>
+              <td>Vocabulary mismatch</td>
+            </tr>
+            <tr>
+              <td><strong>Hybrid + RRF</strong></td>
+              <td>60–200ms</td>
+              <td>Excellent</td>
+              <td>Excellent</td>
+              <td>Dual index maintenance</td>
+            </tr>
+            <tr>
+              <td><strong>Multi-Q / Sub-Q</strong></td>
+              <td>0.4–3.0s</td>
+              <td>Very High</td>
+              <td>Very High</td>
+              <td>Extra LLM call + Nx queries</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- RIGHT PANEL: PART 4 POST-RETRIEVAL -->
+      <div class="card" style="display:flex; flex-direction:column; gap:9px;">
+        <div class="card-title" style="color:#D97706; margin-bottom:0;">
+          <span>B. Post-Retrieval Re-Ranking &amp; Quality Gates (Part 4)</span>
+          <span class="mono" style="font-size:8.5px; color:#64748B;">+25–40% Precision Boost</span>
+        </div>
+
+        <div class="svg-wrap">
+          <svg viewBox="0 0 520 218" xmlns="http://www.w3.org/2000/svg">
+            <!-- Section 1: Re-Ranking Tiers -->
+            <rect x="4" y="4" width="512" height="96" rx="8" fill="#FEF3C7" stroke="#FDE68A"/>
+            <text x="16" y="21" fill="#78350F" font-size="10" font-weight="700">1. Re-Ranking Spectrum (Empirical MRR@5: 0.160 -&gt; 0.750 | Recall@5: 0.50 -&gt; 1.00)</text>
+
+            <rect x="16" y="30" width="156" height="60" rx="6" fill="#FFFFFF" stroke="#D97706"/>
+            <text x="94" y="45" text-anchor="middle" fill="#92400E" font-size="9.2" font-weight="700">Cross-Encoder</text>
+            <text x="94" y="58" text-anchor="middle" fill="#475569" font-size="8">Joint [CLS] Q [SEP] D pass</text>
+            <text x="94" y="70" text-anchor="middle" fill="#475569" font-size="8">100–600ms (CPU: 2–6s)</text>
+            <text x="94" y="83" text-anchor="middle" fill="#E11D48" font-size="7.8" font-weight="700">512-tok truncation trap!</text>
+
+            <rect x="182" y="30" width="156" height="60" rx="6" fill="#FFFFFF" stroke="#D97706"/>
+            <text x="260" y="45" text-anchor="middle" fill="#92400E" font-size="9.2" font-weight="700">ColBERT Late Interaction</text>
+            <text x="260" y="58" text-anchor="middle" fill="#475569" font-size="8">Token-level MaxSim scoring</text>
+            <text x="260" y="70" text-anchor="middle" fill="#059669" font-size="8" font-weight="700">20–30ms (near vector speed)</text>
+            <text x="260" y="83" text-anchor="middle" fill="#64748B" font-size="7.8">Needs token-index storage</text>
+
+            <rect x="348" y="30" width="156" height="60" rx="6" fill="#FFFFFF" stroke="#D97706"/>
+            <text x="426" y="45" text-anchor="middle" fill="#92400E" font-size="9.2" font-weight="700">ARDS Adaptive Gating</text>
+            <text x="426" y="58" text-anchor="middle" fill="#475569" font-size="8">XGBoost checks Top1-Top2 gap</text>
+            <text x="426" y="70" text-anchor="middle" fill="#059669" font-size="8" font-weight="700">CPU latency: 6.04s -&gt; 0.28s</text>
+            <text x="426" y="83" text-anchor="middle" fill="#64748B" font-size="7.8">-25% harmful reranks</text>
+
+            <!-- Section 2: CRAG 3-Band Confidence Gate -->
+            <rect x="4" y="110" width="512" height="104" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+            <text x="16" y="128" fill="#0F172A" font-size="10" font-weight="700">2. Corrective RAG (CRAG) 3-Band Confidence Gate (Stops Garbage-In Hallucination)</text>
+
+            <rect x="16" y="138" width="156" height="66" rx="6" fill="#D1FAE5" stroke="#34D399"/>
+            <text x="94" y="155" text-anchor="middle" fill="#065F46" font-size="9.2" font-weight="700">HIGH (Correct)</text>
+            <text x="94" y="169" text-anchor="middle" fill="#047857" font-size="8.1">Decompose into atomic sents,</text>
+            <text x="94" y="181" text-anchor="middle" fill="#047857" font-size="8.1">strip irrelevant lines,</text>
+            <text x="94" y="194" text-anchor="middle" fill="#065F46" font-size="8.1" font-weight="700">recompose compact context</text>
+
+            <rect x="182" y="138" width="156" height="66" rx="6" fill="#FEF3C7" stroke="#FBBF24"/>
+            <text x="260" y="155" text-anchor="middle" fill="#92400E" font-size="9.2" font-weight="700">MEDIUM (Ambiguous)</text>
+            <text x="260" y="169" text-anchor="middle" fill="#B45309" font-size="8.1">Partial or noisy internal docs:</text>
+            <text x="260" y="181" text-anchor="middle" fill="#B45309" font-size="8.1">merge refined internal chunks</text>
+            <text x="260" y="194" text-anchor="middle" fill="#92400E" font-size="8.1" font-weight="700">+ supplemental web search</text>
+
+            <rect x="348" y="138" width="156" height="66" rx="6" fill="#FFE4E6" stroke="#FB7185"/>
+            <text x="426" y="155" text-anchor="middle" fill="#9F1239" font-size="9.2" font-weight="700">LOW (Incorrect)</text>
+            <text x="426" y="169" text-anchor="middle" fill="#BE123C" font-size="8.1">Below relevance threshold:</text>
+            <text x="426" y="181" text-anchor="middle" fill="#BE123C" font-size="8.1">discard internal context -&gt;</text>
+            <text x="426" y="194" text-anchor="middle" fill="#9F1239" font-size="8.1" font-weight="700">Web fallback or safe refusal</text>
+          </svg>
+        </div>
+
+        <!-- Self-RAG & RECOMP Cards -->
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px;">
+          <div style="background:#F3E8FF; border:1px solid #DDD6FE; border-radius:7px; padding:8px 10px;">
+            <div style="font-size:9.3px; font-weight:700; color:#5B21B6; margin-bottom:3px;">Self-RAG (Reflection Tokens)</div>
+            <div style="font-size:8.4px; color:#334155; line-height:1.38;">Fine-tuned LLM emits <span class="mono">[Retrieve]</span>, <span class="mono">[ISREL]</span>, <span class="mono">[ISSUP]</span>, and <span class="mono">[ISUSE]</span> to score parallel generation paths and prune unsupported claims (800ms–2.5s).</div>
+          </div>
+          <div style="background:#F1F5F9; border:1px solid #CBD5E1; border-radius:7px; padding:8px 10px;">
+            <div style="font-size:9.3px; font-weight:700; color:#0F172A; margin-bottom:3px;">RECOMP (Contextual Compression)</div>
+            <div style="font-size:8.4px; color:#334155; line-height:1.38;">Compressor model extracts key factual sentences — or outputs an empty string if irrelevant — shielding the LLM from distracting noise (200–800ms).</div>
+          </div>
+        </div>
+
+        <!-- Two-Stage Candidate Funnel Visual -->
+        <div style="background:#F8FAFC; border:1px solid #CBD5E1; border-radius:8px; padding:8px 10px;">
+          <div style="font-size:9.3px; font-weight:700; color:#0F172A; margin-bottom:5px;">3. The Two-Stage Precision Funnel (Why Coarse Recall + Fine Re-Rank Works)</div>
+          <div class="svg-wrap">
+            <svg viewBox="0 0 496 46" xmlns="http://www.w3.org/2000/svg">
+              <rect x="2" y="4" width="108" height="38" rx="6" fill="#E0F2FE" stroke="#0284C7"/>
+              <text x="56" y="19" text-anchor="middle" fill="#0C4A6E" font-size="8.2" font-weight="700">1. Hybrid Recall</text>
+              <text x="56" y="33" text-anchor="middle" fill="#0369A1" font-size="7.6">50 Dense + 50 BM25</text>
+
+              <text x="120" y="27" text-anchor="middle" fill="#475569" font-size="10" font-weight="700">-&gt;</text>
+
+              <rect x="130" y="4" width="102" height="38" rx="6" fill="#0369A1"/>
+              <text x="181" y="19" text-anchor="middle" fill="#FFFFFF" font-size="8.2" font-weight="700">2. RRF Truncate</text>
+              <text x="181" y="33" text-anchor="middle" fill="#BAE6FD" font-size="7.6">Top 15–20 Pool</text>
+
+              <text x="242" y="27" text-anchor="middle" fill="#475569" font-size="10" font-weight="700">-&gt;</text>
+
+              <rect x="252" y="4" width="114" height="38" rx="6" fill="#FEF3C7" stroke="#D97706"/>
+              <text x="309" y="19" text-anchor="middle" fill="#78350F" font-size="8.2" font-weight="700">3. Cross-Encoder</text>
+              <text x="309" y="33" text-anchor="middle" fill="#B45309" font-size="7.6">Top 3–5 Sharpest</text>
+
+              <text x="376" y="27" text-anchor="middle" fill="#475569" font-size="10" font-weight="700">-&gt;</text>
+
+              <rect x="386" y="4" width="108" height="38" rx="6" fill="#059669"/>
+              <text x="440" y="19" text-anchor="middle" fill="#FFFFFF" font-size="8.2" font-weight="700">4. CRAG Gate</text>
+              <text x="440" y="33" text-anchor="middle" fill="#D1FAE5" font-size="7.6">Verified Prompt</text>
+            </svg>
+          </div>
+        </div>
+
+        <!-- Warning Callout -->
+        <div style="margin-top:auto; background:#FFFBEB; border:1px solid #FDE68A; border-left:4px solid #D97706; border-radius:7px; padding:8px 10px;">
+          <div style="font-size:9.2px; font-weight:700; color:#92400E; margin-bottom:2px;">Production Watchout: Lost-in-the-Middle &amp; 512-Token Reranker Cutoff</div>
+          <div style="font-size:8.3px; color:#334155; line-height:1.38;">Always prune coarse recall (20–50 chunks) down to Top 3–5 before prompting. If chunks exceed 512 tokens, switch from MiniLM to long-context rerankers like Cohere Rerank 3.5 (4,096 tok) or <span class="mono">bge-reranker-v2-m3</span>.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span>Enterprise RAG Architectures &amp; Decision Guide | Modular Reference Visual Deck</span>
+    <span class="mono">Page 4 of 6 — Intra-Retrieval &amp; Post-Retrieval Mechanics</span>
+  </footer>
+</section>
+
+<!-- =====================================================================
+     PAGE 4: ADVANCED REASONING ARCHITECTURES (AGENTIC, GRAPHRAG, BOOKRAG)
+     ===================================================================== -->
+<section class="page">
+  <header class="page-header violet">
+    <div>
+      <h2>Advanced Reasoning Paradigms: Beyond Linear Retrieval (Part 5)</h2>
+      <div class="sub">When questions require multi-hop verification, corpus-wide themes, or structured manual navigation</div>
+    </div>
+    <span class="page-badge">Part 5 — Deep Reasoning</span>
+  </header>
+
+  <div class="content">
+    <div class="grid-3" style="flex:1;">
+
+      <!-- CARD 1: AGENTIC RAG -->
+      <div class="arch-card">
+        <div class="arch-card-head" style="background: linear-gradient(135deg, #4F46E5, #7C3AED);">
+          <h3>1. Agentic RAG (LangGraph)</h3>
+          <span>Cyclic State Machine</span>
+        </div>
+        <div class="arch-card-body">
+          <div class="svg-wrap">
+            <svg viewBox="0 0 330 228" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <marker id="ag-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#4F46E5"/>
+                </marker>
+                <marker id="ag-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+                </marker>
+                <marker id="ag-ro" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#E11D48"/>
+                </marker>
+              </defs>
+
+              <rect x="102" y="4" width="126" height="28" rx="6" fill="#0F172A"/>
+              <text x="165" y="22" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="700">Intent Classifier</text>
+
+              <line x1="165" y1="32" x2="165" y2="50" stroke="#4F46E5" stroke-width="1.6" marker-end="url(#ag-arr)"/>
+
+              <rect x="86" y="52" width="158" height="32" rx="6" fill="#EEF2FF" stroke="#6366F1" stroke-width="1.4"/>
+              <text x="165" y="66" text-anchor="middle" fill="#312E81" font-size="9.5" font-weight="700">Hybrid Retrieval Node</text>
+              <text x="165" y="79" text-anchor="middle" fill="#475569" font-size="8.2">Vector + BM25 + SQL / APIs</text>
+
+              <line x1="165" y1="84" x2="165" y2="104" stroke="#4F46E5" stroke-width="1.6" marker-end="url(#ag-arr)"/>
+
+              <rect x="86" y="106" width="158" height="34" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.4"/>
+              <text x="165" y="121" text-anchor="middle" fill="#78350F" font-size="9.5" font-weight="700">Document Evaluator Node</text>
+              <text x="165" y="134" text-anchor="middle" fill="#92400E" font-size="8.2">Sufficient context? (yes / no)</text>
+
+              <!-- YES branch -->
+              <path d="M 118 140 L 118 164 L 78 164 L 78 180" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#ag-em)"/>
+              <text x="98" y="159" text-anchor="middle" fill="#059669" font-size="8.5" font-weight="700">YES</text>
+              <rect x="14" y="182" width="128" height="36" rx="7" fill="#059669"/>
+              <text x="78" y="198" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="700">Generate Answer</text>
+              <text x="78" y="211" text-anchor="middle" fill="#D1FAE5" font-size="8">Grounded -&gt; END</text>
+
+              <!-- NO branch -> Rewrite Loop -->
+              <path d="M 212 140 L 212 164 L 250 164 L 250 180" fill="none" stroke="#E11D48" stroke-width="1.8" marker-end="url(#ag-ro)"/>
+              <text x="234" y="159" text-anchor="middle" fill="#E11D48" font-size="8.5" font-weight="700">NO</text>
+              <rect x="184" y="182" width="134" height="36" rx="7" fill="#FFE4E6" stroke="#FB7185"/>
+              <text x="251" y="198" text-anchor="middle" fill="#9F1239" font-size="9.3" font-weight="700">Query Rewriter</text>
+              <text x="251" y="211" text-anchor="middle" fill="#BE123C" font-size="8">Loop (Max 3 -&gt; Refusal)</text>
+
+              <!-- Loop arrow back up -->
+              <path d="M 318 200 L 325 200 L 325 68 L 248 68" fill="none" stroke="#E11D48" stroke-width="1.6" stroke-dasharray="4,2" marker-end="url(#ag-ro)"/>
+            </svg>
+          </div>
+
+          <ul class="bullet-list">
+            <li><strong>Centralized State:</strong> Typed schema (<span class="mono">TypedDict</span>) with reducers (<span class="mono">add_messages</span>) persists turns &amp; tool outputs.</li>
+            <li><strong>Pure Decision Routers:</strong> Conditional edges inspect state and return branch names with zero LLM logic.</li>
+            <li><strong>Canonical Patterns:</strong> Iterative retrieval, query decomposition, and cross-corpus triangulation (PDF + SQL + API).</li>
+            <li><strong>Safety Guard:</strong> Max-3 circuit breaker prevents infinite non-deterministic loops.</li>
+          </ul>
+        </div>
+        <div class="metric-strip">
+          <div><div class="m-lbl">Latency</div><div class="m-val">2.0s – 8.0s</div></div>
+          <div><div class="m-lbl">Tokens</div><div class="m-val">3x – 6x</div></div>
+          <div><div class="m-lbl">Best For</div><div class="m-val">Multi-Step Ops</div></div>
+        </div>
+      </div>
+
+      <!-- CARD 2: MICROSOFT GRAPHRAG -->
+      <div class="arch-card">
+        <div class="arch-card-head" style="background: linear-gradient(135deg, #0284C7, #0D9488);">
+          <h3>2. Microsoft GraphRAG</h3>
+          <span>Global Corpus Themes</span>
+        </div>
+        <div class="arch-card-body">
+          <div class="svg-wrap">
+            <svg viewBox="0 0 330 228" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <marker id="gr-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284C7"/>
+                </marker>
+              </defs>
+
+              <rect x="18" y="6" width="294" height="32" rx="6" fill="#E0F2FE" stroke="#38BDF8"/>
+              <text x="165" y="20" text-anchor="middle" fill="#0C4A6E" font-size="9.5" font-weight="700">1. LLM Entity &amp; Relationship Extraction</text>
+              <text x="165" y="32" text-anchor="middle" fill="#0369A1" font-size="8.2">Merge coreferent nodes into Global Knowledge Graph</text>
+
+              <line x1="165" y1="38" x2="165" y2="54" stroke="#0284C7" stroke-width="1.6" marker-end="url(#gr-arr)"/>
+
+              <rect x="18" y="56" width="294" height="46" rx="6" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.4"/>
+              <text x="165" y="72" text-anchor="middle" fill="#115E59" font-size="9.5" font-weight="700">2. Leiden Hierarchical Communities</text>
+              <rect x="34" y="79" width="80" height="17" rx="4" fill="#CCFBF1"/>
+              <text x="74" y="91" text-anchor="middle" fill="#115E59" font-size="8" font-weight="700">L0: Macro</text>
+              <rect x="125" y="79" width="80" height="17" rx="4" fill="#99F6E4"/>
+              <text x="165" y="91" text-anchor="middle" fill="#115E59" font-size="8" font-weight="700">L1: Mid-Tier</text>
+              <rect x="216" y="79" width="80" height="17" rx="4" fill="#5EEAD4"/>
+              <text x="256" y="91" text-anchor="middle" fill="#115E59" font-size="8" font-weight="700">L2: Micro</text>
+
+              <line x1="165" y1="102" x2="165" y2="118" stroke="#0284C7" stroke-width="1.6" marker-end="url(#gr-arr)"/>
+
+              <rect x="18" y="120" width="294" height="32" rx="6" fill="#F0FDFA" stroke="#14B8A6"/>
+              <text x="165" y="134" text-anchor="middle" fill="#115E59" font-size="9.5" font-weight="700">3. Recursive Bottom-Up Summaries</text>
+              <text x="165" y="146" text-anchor="middle" fill="#0F766E" font-size="8.2">Each tier synthesizes child community overviews</text>
+
+              <!-- Split to Global vs Local -->
+              <path d="M 110 152 L 110 164 L 84 164 L 84 174" fill="none" stroke="#0284C7" stroke-width="1.6" marker-end="url(#gr-arr)"/>
+              <path d="M 220 152 L 220 164 L 246 164 L 246 174" fill="none" stroke="#0284C7" stroke-width="1.6" marker-end="url(#gr-arr)"/>
+
+              <rect x="16" y="176" width="140" height="44" rx="7" fill="#0369A1"/>
+              <text x="86" y="193" text-anchor="middle" fill="#FFFFFF" font-size="9.3" font-weight="700">Global Search</text>
+              <text x="86" y="206" text-anchor="middle" fill="#BAE6FD" font-size="8">Map-Reduce across all</text>
+              <text x="86" y="216" text-anchor="middle" fill="#BAE6FD" font-size="8">community summaries</text>
+
+              <rect x="174" y="176" width="140" height="44" rx="7" fill="#0F766E"/>
+              <text x="244" y="193" text-anchor="middle" fill="#FFFFFF" font-size="9.3" font-weight="700">Local Search</text>
+              <text x="244" y="206" text-anchor="middle" fill="#CCFBF1" font-size="8">Traverse entity neighborhood</text>
+              <text x="244" y="216" text-anchor="middle" fill="#CCFBF1" font-size="8">+ raw source chunks</text>
+            </svg>
+          </div>
+
+          <ul class="bullet-list">
+            <li><strong>Solves Global Blind Spot:</strong> Answers corpus-wide questions (e.g., risk themes across 500 audit reports) where top-k vector chunks fail.</li>
+            <li><strong>Leiden Clustering:</strong> Groups densely connected entities into multi-level thematic hierarchies.</li>
+            <li><strong>Dual Query Mode:</strong> Global Map-Reduce for high-level themes; Local traversal for entity connections.</li>
+            <li><strong>Trade-off:</strong> Very high upfront ingestion cost; overkill for simple localized FAQ lookups.</li>
+          </ul>
+        </div>
+        <div class="metric-strip">
+          <div><div class="m-lbl">Latency</div><div class="m-val">1.0s – 5.0s</div></div>
+          <div><div class="m-lbl">Indexing</div><div class="m-val">Very High</div></div>
+          <div><div class="m-lbl">Best For</div><div class="m-val">Corpus Themes</div></div>
+        </div>
+      </div>
+
+      <!-- CARD 3: BOOKRAG -->
+      <div class="arch-card">
+        <div class="arch-card-head" style="background: linear-gradient(135deg, #D97706, #EA580C);">
+          <h3>3. BookRAG (IFT Foraging)</h3>
+          <span>Structured Manuals</span>
+        </div>
+        <div class="arch-card-body">
+          <div class="svg-wrap">
+            <svg viewBox="0 0 330 228" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <marker id="bk-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"/>
+                </marker>
+              </defs>
+
+              <!-- BookIndex Triplet -->
+              <rect x="14" y="6" width="302" height="44" rx="6" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.4"/>
+              <text x="165" y="21" text-anchor="middle" fill="#78350F" font-size="9.5" font-weight="700">BookIndex Triplet: I = (T, G, M)</text>
+              <text x="165" y="34" text-anchor="middle" fill="#92400E" font-size="8.2">Layout Tree (T: H1-&gt;H2-&gt;H3) + Entity Graph (G)</text>
+              <text x="165" y="45" text-anchor="middle" fill="#B45309" font-size="8" font-weight="600">+ Bipartite Graph-Tree Links (M)</text>
+
+              <line x1="165" y1="50" x2="165" y2="66" stroke="#D97706" stroke-width="1.6" marker-end="url(#bk-arr)"/>
+
+              <!-- Narrow Step -->
+              <rect x="14" y="68" width="302" height="40" rx="6" fill="#FFFFFF" stroke="#F59E0B"/>
+              <text x="165" y="83" text-anchor="middle" fill="#78350F" font-size="9.3" font-weight="700">1. Narrow: Info Scents &amp; Selector Operators</text>
+              <text x="165" y="97" text-anchor="middle" fill="#475569" font-size="8.1">Isolate target subtrees (prunes e.g. 125 -&gt; 27 nodes)</text>
+
+              <line x1="165" y1="108" x2="165" y2="122" stroke="#D97706" stroke-width="1.6" marker-end="url(#bk-arr)"/>
+
+              <!-- Dual Reasoners -->
+              <rect x="14" y="124" width="144" height="36" rx="6" fill="#FFF7ED" stroke="#FB923C"/>
+              <text x="86" y="139" text-anchor="middle" fill="#9A3412" font-size="8.8" font-weight="700">Graph Reasoner</text>
+              <text x="86" y="152" text-anchor="middle" fill="#C2410C" font-size="7.9">Personalized PageRank</text>
+
+              <rect x="172" y="124" width="144" height="36" rx="6" fill="#FFF7ED" stroke="#FB923C"/>
+              <text x="244" y="139" text-anchor="middle" fill="#9A3412" font-size="8.8" font-weight="700">Text Reasoner</text>
+              <text x="244" y="152" text-anchor="middle" fill="#C2410C" font-size="7.9">Dense Semantic Score</text>
+
+              <line x1="86" y1="160" x2="140" y2="176" stroke="#D97706" stroke-width="1.6" marker-end="url(#bk-arr)"/>
+              <line x1="244" y1="160" x2="190" y2="176" stroke="#D97706" stroke-width="1.6" marker-end="url(#bk-arr)"/>
+
+              <!-- Skyline + Map-Reduce -->
+              <rect x="14" y="178" width="302" height="42" rx="7" fill="#B45309"/>
+              <text x="165" y="195" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="700">2. Skyline Pareto Ranker -&gt; Map-Reduce</text>
+              <text x="165" y="210" text-anchor="middle" fill="#FEF3C7" font-size="8.2">Keeps non-dominated frontier across Graph + Text scores</text>
+            </svg>
+          </div>
+
+          <ul class="bullet-list">
+            <li><strong>Best of Both Worlds:</strong> Preserves exact tables/headings (unlike GraphRAG) AND cross-chapter entity links (unlike plain layout parsers).</li>
+            <li><strong>Narrow-Then-Reason:</strong> Selector operators follow entity "scents" to prune search patches before scoring.</li>
+            <li><strong>No Fixed Top-k Cutoff:</strong> Skyline operator keeps every Pareto-optimal node across both scoring axes.</li>
+            <li><strong>Constraint:</strong> Requires intrinsic logical hierarchy (ideal for manuals/specs, unsuitable for slide decks).</li>
+          </ul>
+        </div>
+        <div class="metric-strip">
+          <div><div class="m-lbl">Latency</div><div class="m-val">1.5s – 4.0s</div></div>
+          <div><div class="m-lbl">Tokens</div><div class="m-val">Optimized</div></div>
+          <div><div class="m-lbl">Best For</div><div class="m-val">Long Manuals</div></div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span>Enterprise RAG Architectures &amp; Decision Guide | Modular Reference Visual Deck</span>
+    <span class="mono">Page 5 of 6 — Agentic RAG, GraphRAG &amp; BookRAG</span>
+  </footer>
+</section>
+
+<!-- =====================================================================
+     PAGE 5: THE 5-GATE DECISION TREE, PARADIGM COMPARISONS & PLAYBOOK
+     ===================================================================== -->
+<section class="page">
+  <header class="page-header emerald">
+    <div>
+      <h2>Which Architecture Should I Pick? The 5-Gate Decision Tree &amp; Playbook (Part 6)</h2>
+      <div class="sub">Match engineering complexity to the real problem — avoid under-engineering complex policies or over-engineering FAQs</div>
+    </div>
+    <span class="page-badge">Part 6 — Decision Guide</span>
+  </header>
+
+  <div class="content" style="gap:9px;">
+    <!-- TOP: 5-GATE DECISION TREE SVG -->
+    <div class="card" style="padding: 9px 12px 7px 12px;">
+      <div class="svg-wrap">
+        <svg viewBox="0 0 1120 272" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="dt-sl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+            </marker>
+            <marker id="dt-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+            </marker>
+            <marker id="dt-bl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284C7"/>
+            </marker>
+          </defs>
+
+          <!-- Top Spine: Gates 1 -> 2 -> 3 -> 4 -> 5 -->
+          <!-- Gate 1 -->
+          <rect x="10" y="10" width="194" height="58" rx="9" fill="#0F172A"/>
+          <text x="107" y="28" text-anchor="middle" fill="#38BDF8" font-size="9" font-weight="800">GATE 1: LOCALIZED FACT?</text>
+          <text x="107" y="43" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="600">Answered in 1 paragraph</text>
+          <text x="107" y="57" text-anchor="middle" fill="#CBD5E1" font-size="8.8">or discrete table?</text>
+
+          <line x1="204" y1="39" x2="232" y2="39" stroke="#475569" stroke-width="2" marker-end="url(#dt-sl)"/>
+          <text x="218" y="32" text-anchor="middle" fill="#64748B" font-size="8.5" font-weight="700">NO</text>
+
+          <!-- Gate 2 -->
+          <rect x="236" y="10" width="198" height="58" rx="9" fill="#0F172A"/>
+          <text x="335" y="28" text-anchor="middle" fill="#818CF8" font-size="9" font-weight="800">GATE 2: 2–4 SECTIONS?</text>
+          <text x="335" y="43" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="600">Combine disjoint passages</text>
+          <text x="335" y="57" text-anchor="middle" fill="#CBD5E1" font-size="8.8">across chapters/tables?</text>
+
+          <line x1="434" y1="39" x2="462" y2="39" stroke="#475569" stroke-width="2" marker-end="url(#dt-sl)"/>
+          <text x="448" y="32" text-anchor="middle" fill="#64748B" font-size="8.5" font-weight="700">NO</text>
+
+          <!-- Gate 3 -->
+          <rect x="466" y="10" width="196" height="58" rx="9" fill="#0F172A"/>
+          <text x="564" y="28" text-anchor="middle" fill="#C084FC" font-size="9" font-weight="800">GATE 3: MULTI-STEP / TOOLS?</text>
+          <text x="564" y="43" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="600">Conditional checks, missing</text>
+          <text x="564" y="57" text-anchor="middle" fill="#CBD5E1" font-size="8.8">params, or SQL / Web tools?</text>
+
+          <line x1="662" y1="39" x2="690" y2="39" stroke="#475569" stroke-width="2" marker-end="url(#dt-sl)"/>
+          <text x="676" y="32" text-anchor="middle" fill="#64748B" font-size="8.5" font-weight="700">NO</text>
+
+          <!-- Gate 4 -->
+          <rect x="694" y="10" width="196" height="58" rx="9" fill="#0F172A"/>
+          <text x="792" y="28" text-anchor="middle" fill="#FBBF24" font-size="9" font-weight="800">GATE 4: GLOBAL THEMES?</text>
+          <text x="792" y="43" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="600">Trends across 100s of docs</text>
+          <text x="792" y="57" text-anchor="middle" fill="#CBD5E1" font-size="8.8">or huge structured manuals?</text>
+
+          <line x1="890" y1="39" x2="918" y2="39" stroke="#059669" stroke-width="2" marker-end="url(#dt-em)"/>
+          <text x="904" y="32" text-anchor="middle" fill="#059669" font-size="8" font-weight="700">MIX</text>
+
+          <!-- Gate 5 -->
+          <rect x="922" y="10" width="188" height="58" rx="9" fill="#059669"/>
+          <text x="1016" y="28" text-anchor="middle" fill="#D1FAE5" font-size="9" font-weight="800">GATE 5: MIXED WORKLOAD</text>
+          <text x="1016" y="44" text-anchor="middle" fill="#FFFFFF" font-size="10.2" font-weight="700">Adaptive RAG</text>
+          <text x="1016" y="58" text-anchor="middle" fill="#ECFDF5" font-size="8.5">Entry Classifier -&gt; Gates 1-4</text>
+
+          <!-- YES Arrows Down -->
+          <line x1="107" y1="68" x2="107" y2="96" stroke="#0284C7" stroke-width="2" marker-end="url(#dt-bl)"/>
+          <text x="122" y="85" fill="#0284C7" font-size="8.5" font-weight="700">YES</text>
+
+          <line x1="335" y1="68" x2="335" y2="96" stroke="#0284C7" stroke-width="2" marker-end="url(#dt-bl)"/>
+          <text x="350" y="85" fill="#0284C7" font-size="8.5" font-weight="700">YES</text>
+
+          <line x1="564" y1="68" x2="564" y2="96" stroke="#0284C7" stroke-width="2" marker-end="url(#dt-bl)"/>
+          <text x="579" y="85" fill="#0284C7" font-size="8.5" font-weight="700">YES</text>
+
+          <line x1="792" y1="68" x2="792" y2="96" stroke="#0284C7" stroke-width="2" marker-end="url(#dt-bl)"/>
+          <text x="807" y="85" fill="#0284C7" font-size="8.5" font-weight="700">YES</text>
+
+          <line x1="1016" y1="68" x2="1016" y2="96" stroke="#059669" stroke-width="2" marker-end="url(#dt-em)"/>
+          <text x="1035" y="85" fill="#059669" font-size="8.5" font-weight="700">ROUTE</text>
+
+          <!-- Outcome Column 1 -->
+          <rect x="10" y="98" width="194" height="80" rx="8" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.5"/>
+          <text x="107" y="115" text-anchor="middle" fill="#0C4A6E" font-size="9.3" font-weight="700">A. Exact Codes / Legal Terms</text>
+          <text x="107" y="130" text-anchor="middle" fill="#0369A1" font-size="9.5" font-weight="800">Advanced RAG</text>
+          <text x="107" y="144" text-anchor="middle" fill="#334155" font-size="8.4">Hybrid (Dense + BM25 + RRF)</text>
+          <text x="107" y="157" text-anchor="middle" fill="#334155" font-size="8.4">+ Cross-Encoder Re-Ranking</text>
+          <text x="107" y="170" text-anchor="middle" fill="#0284C7" font-size="8" font-weight="600">Ex: Support &amp; Program FAQ Bot</text>
+
+          <rect x="10" y="186" width="194" height="76" rx="8" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.3"/>
+          <text x="107" y="203" text-anchor="middle" fill="#334155" font-size="9.2" font-weight="700">B. Purely Conceptual Q&amp;A</text>
+          <text x="107" y="218" text-anchor="middle" fill="#0F172A" font-size="9.5" font-weight="800">Dense Vector Search</text>
+          <text x="107" y="232" text-anchor="middle" fill="#475569" font-size="8.3">Recursive Chunks (400 tok)</text>
+          <text x="107" y="245" text-anchor="middle" fill="#475569" font-size="8.3">Sub-600ms, minimal cost</text>
+
+          <!-- Outcome Column 2 -->
+          <rect x="236" y="98" width="198" height="80" rx="8" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.5"/>
+          <text x="335" y="115" text-anchor="middle" fill="#312E81" font-size="9.3" font-weight="700">A. Complex PDFs &amp; Tables</text>
+          <text x="335" y="130" text-anchor="middle" fill="#4338CA" font-size="9.5" font-weight="800">Layout + Parent-Document</text>
+          <text x="335" y="144" text-anchor="middle" fill="#334155" font-size="8.4">MinerU Vision Parsing -&gt; MD</text>
+          <text x="335" y="157" text-anchor="middle" fill="#334155" font-size="8.4">+ Small-to-Big (250 / 1,200)</text>
+          <text x="335" y="170" text-anchor="middle" fill="#4F46E5" font-size="8" font-weight="600">Ex: Technical Manuals &amp; Specs</text>
+
+          <rect x="236" y="186" width="198" height="76" rx="8" fill="#EEF2FF" stroke="#818CF8" stroke-width="1.3"/>
+          <text x="335" y="203" text-anchor="middle" fill="#312E81" font-size="9.2" font-weight="700">B. Multi-Facet Unstructured</text>
+          <text x="335" y="218" text-anchor="middle" fill="#4338CA" font-size="9.5" font-weight="800">Sub-Question Decomp</text>
+          <text x="335" y="232" text-anchor="middle" fill="#475569" font-size="8.3">Parallel single-hop + RRF</text>
+          <text x="335" y="245" text-anchor="middle" fill="#475569" font-size="8.3">+ CRAG verification (SEC/Audits)</text>
+
+          <!-- Outcome Column 3 -->
+          <rect x="466" y="98" width="196" height="164" rx="8" fill="#F3E8FF" stroke="#7C3AED" stroke-width="1.6"/>
+          <text x="564" y="120" text-anchor="middle" fill="#5B21B6" font-size="10.2" font-weight="800">Agentic RAG</text>
+          <text x="564" y="135" text-anchor="middle" fill="#7C3AED" font-size="9" font-weight="700">(LangGraph StateGraph)</text>
+          <line x1="484" y1="145" x2="644" y2="145" stroke="#DDD6FE"/>
+          <text x="564" y="162" text-anchor="middle" fill="#334155" font-size="8.6">- Typed State + Memory</text>
+          <text x="564" y="177" text-anchor="middle" fill="#334155" font-size="8.6">- Pure Intent Router</text>
+          <text x="564" y="192" text-anchor="middle" fill="#334155" font-size="8.6">- Doc Relevance Grading</text>
+          <text x="564" y="207" text-anchor="middle" fill="#334155" font-size="8.6">- Query Rewrite Loop (Max 3)</text>
+          <text x="564" y="222" text-anchor="middle" fill="#334155" font-size="8.6">- Vector + SQL + Web Tools</text>
+          <text x="564" y="246" text-anchor="middle" fill="#6D28D9" font-size="8.2" font-weight="700">Ex: Multi-Turn Advisory Agent</text>
+
+          <!-- Outcome Column 4 -->
+          <rect x="694" y="98" width="196" height="80" rx="8" fill="#FEF3C7" stroke="#D97706" stroke-width="1.5"/>
+          <text x="792" y="115" text-anchor="middle" fill="#78350F" font-size="9.3" font-weight="700">A. Corpus-Wide Themes</text>
+          <text x="792" y="130" text-anchor="middle" fill="#B45309" font-size="9.5" font-weight="800">Microsoft GraphRAG</text>
+          <text x="792" y="144" text-anchor="middle" fill="#334155" font-size="8.4">Leiden Community Clusters</text>
+          <text x="792" y="157" text-anchor="middle" fill="#334155" font-size="8.4">+ Map-Reduce Summaries</text>
+          <text x="792" y="170" text-anchor="middle" fill="#B45309" font-size="8" font-weight="600">Ex: 500-Doc Risk Auditing</text>
+
+          <rect x="694" y="186" width="196" height="76" rx="8" fill="#FFF7ED" stroke="#EA580C" stroke-width="1.3"/>
+          <text x="792" y="203" text-anchor="middle" fill="#9A3412" font-size="9.2" font-weight="700">B. Huge Structured Books</text>
+          <text x="792" y="218" text-anchor="middle" fill="#C2410C" font-size="9.5" font-weight="800">BookRAG (IFT)</text>
+          <text x="792" y="232" text-anchor="middle" fill="#475569" font-size="8.3">Tree + KG + Personalized PR</text>
+          <text x="792" y="245" text-anchor="middle" fill="#475569" font-size="8.3">+ Skyline Pareto Ranker</text>
+
+          <!-- Outcome Column 5: Adaptive Summary -->
+          <rect x="922" y="98" width="188" height="164" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+          <text x="1016" y="120" text-anchor="middle" fill="#065F46" font-size="9.8" font-weight="800">Dynamic Routing</text>
+          <text x="1016" y="135" text-anchor="middle" fill="#047857" font-size="8.5" font-weight="600">Pareto Cost vs. Accuracy</text>
+          <line x1="938" y1="145" x2="1094" y2="145" stroke="#A7F3D0"/>
+          <text x="1016" y="164" text-anchor="middle" fill="#334155" font-size="8.5">Trivial Chat -&gt; 0ms Direct</text>
+          <text x="1016" y="181" text-anchor="middle" fill="#334155" font-size="8.5">Simple Lookup -&gt; Gate 1</text>
+          <text x="1016" y="198" text-anchor="middle" fill="#334155" font-size="8.5">Multi-Hop -&gt; Gate 3 Agent</text>
+          <text x="1016" y="215" text-anchor="middle" fill="#334155" font-size="8.5">Global Audit -&gt; Gate 4 Graph</text>
+          <text x="1016" y="244" text-anchor="middle" fill="#065F46" font-size="8.2" font-weight="700">Optimal for Enterprise Prod</text>
+        </svg>
+      </div>
+    </div>
+
+    <!-- BOTTOM: RAG VS COMPETING PARADIGMS + 5 PLAYBOOK RULES -->
+    <div class="grid-2-asym" style="flex:1;">
+      <div class="card" style="display:flex; flex-direction:column; gap:6px;">
+        <div class="card-title" style="color:#0F172A; margin-bottom:0;">
+          <span>RAG vs. Fine-Tuning vs. Long-Context Windows</span>
+        </div>
+        <table class="compact">
+          <thead>
+            <tr>
+              <th>Dimension</th>
+              <th>RAG (Non-Parametric)</th>
+              <th>Fine-Tuning (Parametric)</th>
+              <th>1M+ Long-Context Prompt</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Best Purpose</strong></td>
+              <td>Changing facts, citations, RBAC</td>
+              <td>Tone, style, JSON/SQL grammar</td>
+              <td>Deep reasoning on 50–100k slice</td>
+            </tr>
+            <tr>
+              <td><strong>Cost / Query</strong></td>
+              <td><strong>$0.003</strong> (production scalable)</td>
+              <td>High upfront GPU training</td>
+              <td><strong>$0.15 – $2.00+</strong> per 1M tokens</td>
+            </tr>
+            <tr>
+              <td><strong>Latency (TTFT)</strong></td>
+              <td><strong>200 – 500 ms</strong></td>
+              <td>Fast inference</td>
+              <td><strong>15 – 30+ seconds</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Accuracy Risk</strong></td>
+              <td>Retrieval misses if naive</td>
+              <td>Catastrophic forgetting / drift</td>
+              <td>Up to <strong>40% miss rate</strong> at 1M depth</td>
+            </tr>
+            <tr>
+              <td><strong>Winning Hybrid</strong></td>
+              <td colspan="3"><strong>RAG + Fine-Tuning:</strong> Fine-tune a 7B–8B model for format/style + ground facts via RAG.<br/><strong>RAG-then-Long-Context:</strong> Filter millions of docs to Top 50 passages via RAG -&gt; feed 50k–100k window.</td>
+            </tr>
+          </tbody>
+        </table>
+        <div style="margin-top:auto; background:#F8FAFC; border:1px solid #E2E8F0; border-left:3px solid #0284C7; border-radius:6px; padding:6px 9px; font-size:8.5px; color:#334155; line-height:1.38;">
+          <strong style="color:#0F172A;">Selection Takeaway:</strong> Use <strong>RAG</strong> when facts change frequently or citations &amp; RBAC are mandatory; use <strong>Fine-Tuning</strong> for behavior/format; never replace RAG with raw 1M-token prompts at scale.
+        </div>
+      </div>
+
+      <div class="card" style="display:flex; flex-direction:column; gap:5px;">
+        <div class="card-title" style="color:#059669; margin-bottom:1px;">
+          <span>The 5 Production Playbook Rules</span>
+        </div>
+        <div class="playbook-list">
+          <div class="play-item">
+            <span class="play-num">01</span>
+            <div><strong>Default to Hybrid Search + RRF (k=60):</strong> Never ship pure vector search; BM25 catches codes &amp; acronyms.</div>
+          </div>
+          <div class="play-item">
+            <span class="play-num">02</span>
+            <div><strong>Pair Coarse Recall with Re-Ranking:</strong> Pull k=20–50, then Cross-Encoder to Top 3–5 (+25–40% precision).</div>
+          </div>
+          <div class="play-item">
+            <span class="play-num">03</span>
+            <div><strong>Decouple Search Size from Generation Size:</strong> Match small child chunks; feed full parent sections to LLM.</div>
+          </div>
+          <div class="play-item">
+            <span class="play-num">04</span>
+            <div><strong>Keep Routers Pure:</strong> In LangGraph, routers inspect state and return branch strings — zero LLM mutations.</div>
+          </div>
+          <div class="play-item">
+            <span class="play-num">05</span>
+            <div><strong>Debug Retrieval First (80% Rule):</strong> 80% of RAG bugs are retrieval bugs; track Recall/MRR vs Faithfulness separately (RAGAS / DeepEval).</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span>Enterprise RAG Architectures &amp; Decision Guide | Modular Reference Visual Deck</span>
+    <span class="mono">Page 6 of 6 — Decision Tree, Comparisons &amp; Playbook</span>
+  </footer>
+</section>
+
+</body>
+</html>

@@ -71,18 +71,31 @@ compare_rag.bat
 
 ---
 
-## 3. Architectural Highlights
+## 3. Architectural Highlights & RAG Pipeline
 
-1. **Decoupled Search vs. Generation (Hierarchical Chunking)**:
-   Overlapping 400-char child chunks are indexed into ChromaDB and BM25 for maximum retrieval precision.
-2. **Hybrid Retrieval with Reciprocal Rank Fusion (RRF)**:
-   Fuses dense semantic embeddings (`sentence-transformers/all-MiniLM-L6-v2`) with sparse lexical frequency (`BM25`) at a 60/40 ratio to capture both conceptual synonyms and exact statutory codes (e.g. `§16b AufenthG`).
-3. **Two-Stage Cross-Encoder Re-Ranking**:
-   Applies `cross-encoder/ms-marco-MiniLM-L-6-v2` across all candidates for full token-to-token cross-attention, accurately resolving negations (*"without limit"*), restrictions, and legal exceptions.
-4. **LangGraph v2 Multi-Turn State Machine**:
-   Maintains conversation state with memory checkpointing, routing off-topic queries in 0ms without hitting the vector database.
-5. **Real-time Server-Sent Events (SSE)**:
-   Streams tokens directly into the browser or test client via `StreamingResponse` wrapping `astream_events(..., version="v2")`.
+1. **Recursive Character Chunking & Metadata Enrichment**:
+   Uses LangChain's `RecursiveCharacterTextSplitter` (`chunk_size=400` characters, `chunk_overlap=60` characters) with the separator hierarchy `["\n\n", "\n", ". ", " ", ""]` so paragraphs and sentences stay intact. Each chunk is enriched with flattened ChromaDB-safe metadata (`source`, `page`, `country`, `domain_category`, `statutory_terms`, `chunk_id`).
+2. **0ms Intent Scope Routing (Query Gatekeeper)**:
+   LangGraph routes greetings and off-topic queries directly to a deterministic response node without hitting the vector database, saving retrieval latency and LLM tokens.
+3. **Hybrid Retrieval with Reciprocal Rank Fusion (RRF)**:
+   Fuses dense semantic embeddings (`sentence-transformers/all-MiniLM-L6-v2` in ChromaDB) with sparse lexical matching (`BM25`) at a **60/40** ratio (`k=6` per stream) to capture both conceptual synonyms and exact statutory codes (e.g. `§16b AufenthG`, `Form I-20`).
+4. **Two-Stage Cross-Encoder Re-Ranking & Relevance Threshold Guardrail**:
+   Applies `cross-encoder/ms-marco-MiniLM-L-6-v2` across RRF candidates for joint query–chunk attention, selects the **Top 3** chunks, and prunes any chunk scoring below `min_score = -2.0`. If no chunks pass the threshold, the service returns a deterministic out-of-scope refusal instead of calling the LLM (preventing hallucinations).
+5. **Grounded Multi-Turn Generation & Real-Time SSE Streaming**:
+   Synthesizes answers with `temperature=0.0` under a strict context-only system prompt, preserves the last 10 messages via LangGraph `MemorySaver` checkpointing, and streams tokens via Server-Sent Events (`astream_events(..., version="v2")`).
+
+### RAG Technique Coverage & Design Trade-offs
+
+| Technique | Status in Service | Implementation Details / Rationale |
+| :--- | :--- | :--- |
+| **Recursive Character Chunking + Overlap** | Active | `400` chars / `60` overlap in `src/ingestion.py` & `src/retriever.py` |
+| **Intent Routing (Conditional RAG)** | Active | `classify_intent` + `route_by_intent` in `src/graph/` |
+| **Hybrid Search (Dense + BM25) + RRF** | Active | 60% ChromaDB + 40% BM25 via `EnsembleRetriever` in `src/retriever.py` |
+| **Cross-Encoder Re-Ranking** | Active | `cross-encoder/ms-marco-MiniLM-L-6-v2` (Top 3) in `src/retriever.py` |
+| **Confidence Threshold Guardrail** | Active | Drops chunks `< -2.0`; triggers safe fallback in `src/graph/nodes.py` |
+| **Parent-Child (Hierarchical) Retrieval** | Schema-Ready | `chunk_type="child"` and `parent_id` fields exist in `src/metadata.py`; retrieval currently returns child chunks directly |
+| **Metadata Pre-Filtering** | Helper-Ready | `build_chroma_filter()` is implemented in `src/metadata.py` (`$eq` / `$and`), ready to be wired into query-time filtering |
+| **Query Expansion / Multi-Query Decomposition** | Intentionally Omitted | Omitted to avoid an extra pre-retrieval LLM call (+1–2s latency & token overhead per request); Hybrid RRF + Cross-Encoder handles synonym and keyword recall locally |
 
 ---
 

@@ -299,3 +299,13 @@ docker compose up -d --build
 docker compose ps
 docker compose down
 ```
+
+## CI/CD Pipeline — GitHub Actions (Step 25)
+
+- **Workflow:** [`../.github/workflows/neoma-rag-ci.yml`](../.github/workflows/neoma-rag-ci.yml) (placed at monorepo root and path-scoped to `neoma-rag-service/**`; triggers on `push`, `pull_request` to `main`, and manual `workflow_dispatch`).
+- **4-stage automated pipeline:**
+  1. **`Lint (Ruff)`:** Runs Ruff (`E, F, I, UP, B` + `known-first-party` isort rules) and `python -m compileall -q src`.
+  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`83/83` offline tests across both Docker Python `3.11` and dev Python `3.13`).
+  3. **`Docker Build, Smoke Test & GHCR Push`:** Builds the multi-stage image with GHA Buildx caching, verifies non-root `appuser` and zero baked `.env`, starts the container on Cloud Run port `8080`, probes `/health`, `/` (Playground), and `/chat` (`"Bonjour !"` → `small_talk` `FR` `200 OK` with zero real API keys), and pushes `:sha` + `:latest` to `ghcr.io/hamshary99/neoma-rag-service` on `main`.
+  4. **`Push to GCP Artifact Registry` (optional gate):** Cleanly skips until `GCP_PROJECT_ID`, `GCP_ARTIFACT_REPO`, `GCP_REGION` repository variables and `GCP_SA_KEY` secret are configured for Step 26 Cloud Run deployment.
+- **Verified live:** Green run on `main` ([run #47442164159](https://github.com/Hamshary99/mohamed-ai-learning/actions/runs/47442164159), commit `b797907`).

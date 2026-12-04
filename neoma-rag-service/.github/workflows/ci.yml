@@ -1,0 +1,3 @@
+# Note: GitHub Actions only executes workflows located at the repository root.
+# The active CI/CD pipeline for neoma-rag-service lives at:
+#   ../../.github/workflows/neoma-rag-ci.yml

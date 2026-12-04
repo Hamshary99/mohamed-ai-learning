@@ -145,6 +145,7 @@ FROM python:3.11-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH" \
+    PYTHONPATH="/app/src" \
     PORT=8000
 
 WORKDIR /app
@@ -155,12 +156,8 @@ RUN groupadd --system appgroup && useradd --system --gid appgroup appuser
 # 4. Copy prebuilt virtualenv from Stage 1 (no build cache left behind)
 COPY --from=builder /opt/venv /opt/venv
 
-# 5. Copy application source packages (changes most often -> placed near bottom)
-COPY api/ ./api/
-COPY graph/ ./graph/
-COPY models/ ./models/
-COPY retrieval/ ./retrieval/
-COPY ingestion/ ./ingestion/
+# 5. Copy all application source packages in one clean layer
+COPY src/ ./src/
 
 # 6. Copy clean runtime corpus artifacts required by BM25 + ParentStore
 COPY data/clean/chunks.jsonl ./data/clean/chunks.jsonl
@@ -173,9 +170,9 @@ USER appuser
 
 EXPOSE 8000
 
-# 8. Liveness probe against FastAPI /health
+# 8. Liveness probe against FastAPI /health (Python 3.11-safe quoting)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8000\")}/health')" || exit 1
+    CMD python -c "import os, urllib.request; p = os.environ.get('PORT', '8000'); urllib.request.urlopen('http://127.0.0.1:' + p + '/health')" || exit 1
 
 # 9. Shell form expands $PORT (8000 locally, 8080 on GCP Cloud Run)
 CMD ["sh", "-c", "uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

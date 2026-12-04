@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $ProjectRoot
+$env:PYTHONPATH = "$ProjectRoot\src"
 
 Write-Host ""
 Write-Host "Starting NEOMA RAG FastAPI service..." -ForegroundColor Cyan

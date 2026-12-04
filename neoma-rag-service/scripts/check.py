@@ -9,6 +9,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -18,7 +19,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 def _run_step(title: str, cmd: list[str]) -> None:
     print(f"\n{'=' * 78}\n{title}\n$ {' '.join(cmd)}\n{'=' * 78}", flush=True)
-    result = subprocess.run(cmd, cwd=PROJECT_ROOT, check=False)
+    env = dict(os.environ)
+    src_path = str(PROJECT_ROOT / "src")
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_path}{os.pathsep}{existing}" if existing else src_path
+    result = subprocess.run(cmd, cwd=PROJECT_ROOT, env=env, check=False)
     if result.returncode != 0:
         print(f"\nFAILED: {title} (exit code {result.returncode})", flush=True)
         raise SystemExit(result.returncode)

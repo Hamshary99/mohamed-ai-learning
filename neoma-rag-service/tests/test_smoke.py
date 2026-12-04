@@ -12,8 +12,8 @@ def test_hello_world() -> None:
 
 def test_sources_yaml_is_valid() -> None:
     """Verify the declarative source registry parses and obeys crawl politeness rules."""
-    sources_path = PROJECT_ROOT / "crawler" / "sources.yaml"
-    assert sources_path.exists(), "crawler/sources.yaml must exist"
+    sources_path = PROJECT_ROOT / "src" / "crawler" / "sources.yaml"
+    assert sources_path.exists(), "src/crawler/sources.yaml must exist"
 
     config = yaml.safe_load(sources_path.read_text(encoding="utf-8"))
     assert config["crawler"]["respect_robots_txt"] is True

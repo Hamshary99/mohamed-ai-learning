@@ -3,11 +3,13 @@
 .env.*
 !.env.example
 
-# Scraped & processed data (keep out of git; store in object storage)
+# Scraped & processed data (keep raw & logs out of git; track compact clean JSONLs for Docker/CI)
 data/raw/*
 !data/raw/.gitkeep
 data/clean/*
 !data/clean/.gitkeep
+!data/clean/chunks.jsonl
+!data/clean/parents.jsonl
 data/logs/
 
 # Python

@@ -4,10 +4,27 @@ services:
     container_name: neoma-qdrant
     restart: unless-stopped
     ports:
-      - "6333:6333"   # REST API + Web Dashboard (http://localhost:6333/dashboard)
+      - "6333:6333"   # REST API + Web Dashboard (http://127.0.0.1:6333/dashboard)
       - "6334:6334"   # gRPC
     volumes:
       - qdrant_storage:/qdrant/storage
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: neoma-rag-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Internal Docker DNS for local Qdrant (QDRANT_CLUSTER_ENDPOINT still wins if set in .env)
+      QDRANT_URL: http://qdrant:6333
+      PORT: "8000"
+    ports:
+      - "8000:8000"
+    depends_on:
+      - qdrant
 
 volumes:
   qdrant_storage:

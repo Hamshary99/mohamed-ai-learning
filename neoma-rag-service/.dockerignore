@@ -1,0 +1,29 @@
+# Secrets & local environments (NEVER bake into image)
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Git, tests, linters, eval datasets & docs
+.git/
+.gitignore
+.github/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+tests/
+eval/
+scripts/
+*.md
+
+# Large raw/log artifacts not needed to serve /chat
+# (Keep data/clean/chunks.jsonl and data/clean/parents.jsonl for BM25 + ParentStore)
+data/raw/
+data/logs/
+*.pptx
+*.xlsx
+*.pdf

@@ -279,3 +279,23 @@ A concise summary of **why each model and pattern was chosen** (and what was int
 
 - **Compound multi-part retrieval:** Multi-part questions are structured cleanly into separate `###` Markdown sections (with partial-refusal citation retention), though Pass 1 still embeds the compound prompt as one vector. A future upgrade is **parallel Sub-Question Decomposition** (splitting multi-topic queries into independent searches before reranking).
 - **Scheduled freshness:** Incremental `content_hash` + `<lastmod>` re-crawling is built; automating periodic runs on GCP Cloud Scheduler is scoped in Step 27.
+
+## Containerization — Multi-Stage Docker & Compose (Step 24)
+
+- **Files:** [`Dockerfile`](Dockerfile) (`builder` → `runtime` on `python:3.11-slim`), [`.dockerignore`](.dockerignore), [`docker-compose.yaml`](docker-compose.yaml), and [`../DOCKER-STRUCTURE-README.md`](../DOCKER-STRUCTURE-README.md).
+- **`src/` layout refactor:** Application packages (`api`, `crawler`, `graph`, `ingestion`, `models`, `retrieval`) live under `src/` with `PYTHONPATH=/app/src`, enabling a single clean `COPY src/ ./src/` layer while keeping `eval/`, `tests/`, `scripts/`, and `data/raw/` out of the production image (`9.53 MB` build context).
+- **Security & Cloud Run readiness:** Non-root user (`appuser`), zero `.env` baked into layers (runtime `env_file` locally / GCP Secret Manager in prod), Python 3.11-safe `HEALTHCHECK` on `/health`, and `${PORT:-8000}` binding (`8000` locally, `8080` on Cloud Run).
+- **Live Docker verification (`docker compose up -d --build`):**
+  - Compressed image content size: **`115 MB`** (`516 MB` unpacked, zero PyTorch).
+  - Container status: **`Up (healthy)`**, running as `appuser`, `/app` contains only `src/` and `data/`.
+  - Probed `http://127.0.0.1:8000/health` (`status=ok`, `langsmith.enabled=True`), `GET /` (`200 OK`, Playground UI), and `POST /chat` (Global BBA `14 500 €`, exact `neoma-bs.fr` source, Qdrant Cloud semantic cache HIT).
+
+```powershell
+# Build and start Qdrant + FastAPI containers locally
+cd neoma-rag-service
+docker compose up -d --build
+
+# Open Playground at http://127.0.0.1:8000/ or Swagger at http://127.0.0.1:8000/docs
+docker compose ps
+docker compose down
+```

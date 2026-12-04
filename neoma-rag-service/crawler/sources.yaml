@@ -1,0 +1,126 @@
+# ==============================================================================
+# NEOMA RAG Service - Declarative Source Registry
+# Matches the verified slices in NEOMA-RAG-Project-Guide.xlsx (Source Scope)
+# ==============================================================================
+
+crawler:
+  sitemap_url: "https://neoma-bs.fr/sitemap.xml"
+  crawl_delay_seconds: 20 # Enforced globally across .fr and .com per robots.txt
+  respect_robots_txt: true
+  user_agent: "NEOMA-RAG-StudentBot/0.1"
+  allowed_hosts:
+    - "neoma-bs.fr"
+    - "neoma-bs.com"
+  language_by_host:
+    neoma-bs.fr: "fr"
+    neoma-bs.com: "en"
+
+# Paths dropped before slice matching (noisy/stale content, PII sections, and Drupal robots.txt disallows)
+global_excludes:
+  # Noisy or stale content
+  - "/actualites"
+  - "/news"
+  - "/communiques"
+  - "/agenda"
+  - "/node"
+  # PII-heavy sections (GDPR)
+  - "/professeurs"
+  - "/professors"
+  - "/temoignages"
+  # Drupal robots.txt disallowed paths
+  - "/admin/"
+  - "/core/"
+  - "/profiles/"
+  - "/search/"
+  - "/user/"
+  - "/comment/reply/"
+  - "/filter/tips"
+  - "/media/oembed"
+  - "/index.php/"
+
+# Global GDPR cleaning defaults applied during ingestion
+cleaning:
+  strip_personal_emails: true
+  strip_phone_numbers: true
+  allowed_institutional_emails:
+    - "admissions@neoma-bs.fr"
+    - "hub.reims@neoma-bs.fr"
+    - "wellness@neoma-bs.fr"
+    - "angela@neoma-bs.fr"
+
+# Prioritized source slices (1 = crawl first, 3 = crawl last)
+slices:
+  - id: "programs"
+    priority: 1
+    source_type: "official_site"
+    doc_type: "program_page"
+    format: "html"
+    discovery: "sitemap"
+    include_patterns:
+      - "/programmes/"
+      - "/formations/"
+    render_js: false
+    contains_personal_data: true
+    strip_selectors:
+      - ".programme-contact-container"
+      - ".contact-component"
+    max_pages: 130
+
+  - id: "about_campuses"
+    priority: 1
+    source_type: "official_site"
+    doc_type: "about_campus"
+    format: "html"
+    discovery: "sitemap"
+    include_patterns:
+      - "/about-neoma/"
+      - "/decouvrez-neoma-bs/"
+    render_js: false
+    contains_personal_data: false
+    strip_selectors: []
+    max_pages: 70
+
+  - id: "students"
+    priority: 2
+    source_type: "official_site"
+    doc_type: "student_support"
+    format: "html"
+    discovery: "sitemap"
+    include_patterns:
+      - "/students/"
+      - "/etudiants/"
+    render_js: false
+    contains_personal_data: false
+    strip_selectors: []
+    max_pages: 50
+
+  - id: "welcome_onboarding"
+    priority: 2
+    source_type: "official_site"
+    doc_type: "onboarding_guide"
+    format: "html"
+    discovery: "sitemap"
+    include_patterns:
+      - "/welcome-to-neoma/"
+    render_js: false
+    contains_personal_data: false
+    strip_selectors: []
+    max_pages: 30
+
+  - id: "public_pdfs"
+    priority: 3
+    source_type: "official_site"
+    doc_type: "policy_pdf"
+    format: "pdf"
+    discovery: "linked_from_slices"
+    parent_slices:
+      - "students"
+      - "about_campuses"
+      - "programs"
+    include_patterns:
+      - "/sites/default/files/"
+    file_extensions:
+      - ".pdf"
+    render_js: false
+    contains_personal_data: false
+    max_pages: 15

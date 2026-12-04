@@ -1,0 +1,75 @@
+[
+  {
+    "model": "gemini-embedding-001 (768d MRL)",
+    "dims": 768,
+    "avg_l2_norm": 0.585,
+    "hit_at_1": "19/20 (95%)",
+    "hit_at_5": "20/20 (100%)",
+    "mrr_at_5": 0.975,
+    "xling_hit_at_1": "6/6",
+    "xling_hit_at_5": "6/6",
+    "avg_query_ms": 73.0,
+    "non_top1": [
+      "rank=2: Sur quel campus se déroule le MSc Artificial Intel... (top1=https://neoma-bs.com/programmes/msc-artificiai-intelligence-business)"
+    ],
+    "misses": []
+  },
+  {
+    "model": "nvidia/nemotron-3.5-embed-1b:free",
+    "dims": 2048,
+    "avg_l2_norm": 1.0,
+    "hit_at_1": "19/20 (95%)",
+    "hit_at_5": "20/20 (100%)",
+    "mrr_at_5": 0.975,
+    "xling_hit_at_1": "6/6",
+    "xling_hit_at_5": "6/6",
+    "avg_query_ms": 55.8,
+    "non_top1": [
+      "rank=2: What tuition fee exemption does a CROUS Level 4 sc... (top1=https://neoma-bs.fr/sites/default/files/uploaded_files/pge-dispositifs-boursiers-crous-2026_0.pdf)"
+    ],
+    "misses": []
+  },
+  {
+    "model": "nvidia/nemotron-3.5-embed-8b:free",
+    "dims": 4096,
+    "avg_l2_norm": 1.0,
+    "hit_at_1": "20/20 (100%)",
+    "hit_at_5": "20/20 (100%)",
+    "mrr_at_5": 1.0,
+    "xling_hit_at_1": "6/6",
+    "xling_hit_at_5": "6/6",
+    "avg_query_ms": 359.7,
+    "non_top1": [],
+    "misses": []
+  },
+  {
+    "model": "jina-embeddings-v3 (768d MRL)",
+    "dims": 768,
+    "avg_l2_norm": 1.0,
+    "hit_at_1": "19/20 (95%)",
+    "hit_at_5": "20/20 (100%)",
+    "mrr_at_5": 0.96,
+    "xling_hit_at_1": "6/6",
+    "xling_hit_at_5": "6/6",
+    "avg_query_ms": 50.0,
+    "non_top1": [
+      "rank=5: Quels sont les frais de scolarité et les campus du... (top1=https://neoma-bs.fr/etudiants/accompagnement/financement-des-etudes)"
+    ],
+    "misses": []
+  },
+  {
+    "model": "cloudflare @cf/baai/bge-m3 (1024d)",
+    "dims": 1024,
+    "avg_l2_norm": 1.0,
+    "hit_at_1": "19/20 (95%)",
+    "hit_at_5": "19/20 (95%)",
+    "mrr_at_5": 0.95,
+    "xling_hit_at_1": "6/6",
+    "xling_hit_at_5": "6/6",
+    "avg_query_ms": 37.3,
+    "non_top1": [],
+    "misses": [
+      "Quels sont les frais de scolarité et les campus du Glob... (top1=https://neoma-bs.fr/etudiants/accompagnement/financement-des-etudes)"
+    ]
+  }
+]

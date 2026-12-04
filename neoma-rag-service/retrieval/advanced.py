@@ -1,0 +1,289 @@
+"""retrieval/advanced.py - Hybrid retrieval + Qdrant metadata filtering + cross-encoder reranking.
+
+Pipeline:
+  1. Extract query metadata (lang, campus, academic_year) via filters.py.
+  2. Build a ~15-chunk candidate pool from two passes:
+     - Unfiltered hybrid search (0.65 dense + 0.35 BM25) for cross-lingual recall.
+     - Metadata-filtered Qdrant search so same-language / matching-year chunks enter the pool.
+  3. Rerank the pool with the cross-encoder, blend with hybrid scores, apply metadata tiebreakers.
+  4. Return the top_k parent-expanded chunks formatted with source URLs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import time
+from dataclasses import replace
+from pathlib import Path
+
+from dotenv import load_dotenv
+from qdrant_client import QdrantClient
+
+from ingestion.indexer import create_qdrant_client
+from models.embeddings import EmbeddingClient, create_embedding_client
+from retrieval.base import RetrievalTrace, RetrievedChunk
+from retrieval.bm25 import BM25Index
+from retrieval.dense import ParentStore, format_context
+from retrieval.filters import QueryFilters, build_qdrant_filter, extract_query_filters
+from retrieval.hybrid import HybridRetriever, _chunk_from_payload
+from retrieval.reranker import Reranker, create_reranker
+
+
+def _apply_metadata_tiebreaker(
+    chunks: list[RetrievedChunk],
+    filters: QueryFilters,
+    *,
+    lang_bonus: float = 0.04,
+    year_bonus: float = 0.03,
+    campus_bonus: float = 0.02,
+) -> list[RetrievedChunk]:
+    """Add small score bonuses for exact lang, academic_year, and campus matches.
+
+    Breaks FR/EN twin ties (e.g. FR vs. EN page of the same program) without overriding
+    clearly higher-scoring cross-lingual results when no same-language page exists.
+    """
+    adjusted: list[RetrievedChunk] = []
+    for ch in chunks:
+        bonus = 0.0
+        if ch.lang.lower() == filters.lang:
+            bonus += lang_bonus
+        if filters.academic_year and ch.academic_year == filters.academic_year:
+            bonus += year_bonus
+        if filters.campus and filters.campus in ch.campus:
+            bonus += campus_bonus
+        adjusted.append(replace(ch, score=round(ch.score + bonus, 4)))
+    adjusted.sort(key=lambda c: c.score, reverse=True)
+    return adjusted
+
+
+def _blend_hybrid_and_rerank(
+    candidates: list[RetrievedChunk],
+    reranked: list[RetrievedChunk],
+) -> list[RetrievedChunk]:
+    """Blend hybrid and cross-encoder scores using a confidence gate on max rerank score.
+
+    Uses 55% reranker when max score >= 0.50 (confident match), and drops to 15% when
+    max score < 0.50 (low-confidence cross-lingual pairs) to preserve multilingual recall.
+    """
+    base_scores = {ch.chunk_id: ch.score for ch in candidates}
+    max_rerank = max((ch.score for ch in reranked), default=0.0)
+    w_rerank = 0.55 if max_rerank >= 0.50 else 0.15
+    w_hybrid = 1.0 - w_rerank
+
+    blended: list[RetrievedChunk] = []
+    for ch in reranked:
+        base = base_scores.get(ch.chunk_id, 0.0)
+        score = round(w_hybrid * base + w_rerank * ch.score, 4)
+        blended.append(replace(ch, score=score))
+    blended.sort(key=lambda c: c.score, reverse=True)
+    return blended
+
+
+class AdvancedRetriever:
+    """Combines hybrid search, Qdrant metadata filters, cross-encoder reranking, and parents."""
+
+    def __init__(
+        self,
+        client: QdrantClient,
+        embedder: EmbeddingClient,
+        bm25_index: BM25Index,
+        parent_store: ParentStore,
+        reranker: Reranker | None = None,
+        collection_name: str = "neoma_knowledge_base",
+        dense_weight: float = 0.65,
+        bm25_weight: float = 0.35,
+        rerank_candidates: int = 15,
+    ) -> None:
+        """Initialize dependencies and internal HybridRetriever for first-stage recall."""
+        self.client = client
+        self.embedder = embedder
+        self.parent_store = parent_store
+        self.reranker = reranker
+        self.collection_name = collection_name
+        self.rerank_candidates = max(8, rerank_candidates)
+        self.hybrid = HybridRetriever(
+            client=client,
+            embedder=embedder,
+            bm25_index=bm25_index,
+            parent_store=parent_store,
+            collection_name=collection_name,
+            dense_weight=dense_weight,
+            bm25_weight=bm25_weight,
+            candidate_k=max(25, self.rerank_candidates * 2),
+        )
+
+    def embed_query(self, query: str) -> list[float]:
+        """Embed the raw query into a normalized dense vector."""
+        return self.embedder.embed_query(query)
+
+    def _filtered_qdrant_candidates(
+        self,
+        query_vector: list[float],
+        filters: QueryFilters,
+        limit: int,
+    ) -> list[RetrievedChunk]:
+        """Run a metadata-filtered Qdrant search (relaxes to lang-only if fewer than 3 hits)."""
+        strict_filter = build_qdrant_filter(
+            lang=filters.lang,
+            campus=filters.campus,
+            academic_year=filters.academic_year,
+        )
+        points = self.client.query_points(
+            collection_name=self.collection_name,
+            query=query_vector,
+            query_filter=strict_filter,
+            limit=limit,
+            with_payload=True,
+        ).points
+
+        # Relax to lang-only when strict campus/year filters under-match (e.g. PDFs without year).
+        if len(points) < 3 and (filters.campus or filters.academic_year):
+            lang_filter = build_qdrant_filter(lang=filters.lang)
+            extra = self.client.query_points(
+                collection_name=self.collection_name,
+                query=query_vector,
+                query_filter=lang_filter,
+                limit=limit,
+                with_payload=True,
+            ).points
+            seen_ids = {pt.id for pt in points}
+            points = list(points) + [pt for pt in extra if pt.id not in seen_ids]
+
+        return [
+            _chunk_from_payload(dict(pt.payload or {}), float(pt.score), self.parent_store)
+            for pt in points
+        ]
+
+    def retrieve_from_vector(
+        self,
+        query: str,
+        query_vector: list[float],
+        embed_ms: float,
+        top_k: int = 5,
+    ) -> RetrievalTrace:
+        """Execute full retrieval pipeline using a pre-computed query vector."""
+        filters = extract_query_filters(query)
+
+        # 1. Gather unfiltered hybrid candidates (preserves cross-lingual recall).
+        t_search = time.perf_counter()
+        hybrid_trace = self.hybrid.retrieve_from_vector(
+            query,
+            query_vector,
+            embed_ms=0.0,
+            top_k=self.rerank_candidates,
+        )
+
+        # 2. Gather metadata-filtered Qdrant candidates (ensures same-language/year twins enter).
+        filtered_hits = self._filtered_qdrant_candidates(
+            query_vector,
+            filters,
+            limit=max(8, top_k * 2),
+        )
+
+        # 3. Merge both pools and deduplicate by parent_id up to rerank_candidates.
+        merged: list[RetrievedChunk] = []
+        seen_parents: set[str] = set()
+        for ch in list(hybrid_trace.results) + filtered_hits:
+            dedup_key = ch.parent_id or ch.chunk_id
+            if dedup_key in seen_parents:
+                continue
+            seen_parents.add(dedup_key)
+            merged.append(ch)
+            if len(merged) >= self.rerank_candidates:
+                break
+        search_ms = (time.perf_counter() - t_search) * 1000.0
+
+        # 4. Cross-encoder rerank, confidence-gated score blend, and metadata tiebreaker.
+        t_rerank = time.perf_counter()
+        if self.reranker is not None and merged:
+            reranked = self.reranker.rerank(query, merged, top_k=len(merged))
+            blended = _blend_hybrid_and_rerank(merged, reranked)
+            final_chunks = _apply_metadata_tiebreaker(blended, filters)[:top_k]
+        else:
+            final_chunks = _apply_metadata_tiebreaker(merged, filters)[:top_k]
+        expand_ms = (time.perf_counter() - t_rerank) * 1000.0
+
+        # 5. Format top_k parent-expanded chunks into numbered context blocks + citation URLs.
+        formatted_context, unique_urls = format_context(final_chunks)
+
+        return RetrievalTrace(
+            query=query,
+            top_k=top_k,
+            vector_dims=len(query_vector),
+            raw_children_count=len(merged),
+            unique_parents_count=len(final_chunks),
+            embed_ms=round(embed_ms, 1),
+            search_ms=round(search_ms, 1),
+            expand_ms=round(expand_ms, 2),
+            results=final_chunks,
+            formatted_context=formatted_context,
+            unique_urls=unique_urls,
+        )
+
+    def retrieve_with_trace(self, query: str, top_k: int = 5) -> RetrievalTrace:
+        """Embed the query and run retrieve_from_vector(), returning full stage timings."""
+        t0 = time.perf_counter()
+        query_vector = self.embed_query(query)
+        embed_ms = (time.perf_counter() - t0) * 1000.0
+        return self.retrieve_from_vector(query, query_vector, embed_ms, top_k=top_k)
+
+    def retrieve(self, query: str, top_k: int = 5) -> list[RetrievedChunk]:
+        """Retriever Strategy entrypoint returning top_k parent-expanded chunks."""
+        return self.retrieve_with_trace(query, top_k=top_k).results
+
+
+def create_advanced_retriever(
+    chunks_path: Path = Path("data/clean/chunks.jsonl"),
+    parents_path: Path = Path("data/clean/parents.jsonl"),
+    collection_name: str | None = None,
+) -> AdvancedRetriever:
+    """Factory that builds an AdvancedRetriever from .env settings."""
+    load_dotenv()
+    client = create_qdrant_client()
+    embedder = create_embedding_client()
+    bm25_index = BM25Index.from_jsonl(chunks_path)
+    parent_store = ParentStore.from_jsonl(parents_path)
+    reranker = create_reranker()
+    resolved_collection = (
+        collection_name or os.getenv("QDRANT_COLLECTION", "neoma_knowledge_base")
+    ).strip()
+    return AdvancedRetriever(
+        client=client,
+        embedder=embedder,
+        bm25_index=bm25_index,
+        parent_store=parent_store,
+        reranker=reranker,
+        collection_name=resolved_collection,
+        dense_weight=float(os.getenv("HYBRID_DENSE_WEIGHT", "0.65")),
+        bm25_weight=float(os.getenv("HYBRID_BM25_WEIGHT", "0.35")),
+        rerank_candidates=int(os.getenv("RERANKER_CANDIDATES", "15")),
+    )
+
+
+def main() -> None:
+    """CLI entrypoint to inspect Advanced (Hybrid + Filters + Reranker + Parents) retrieval."""
+    parser = argparse.ArgumentParser(description="Inspect Steps 16-17 Advanced retrieval.")
+    parser.add_argument("query", type=str, help="User question in English or French.")
+    parser.add_argument("--top-k", type=int, default=5)
+    args = parser.parse_args()
+
+    filters = extract_query_filters(args.query)
+    retriever = create_advanced_retriever()
+    trace = retriever.retrieve_with_trace(args.query, top_k=args.top_k)
+    print(f"\nQuery: {trace.query}")
+    print(f"Inferred filters: {filters}")
+    print(
+        f"Timing: embed={trace.embed_ms}ms | hybrid+filter={trace.search_ms}ms | "
+        f"rerank+expand={trace.expand_ms}ms | pool={trace.raw_children_count}"
+    )
+    print("-" * 80)
+    for idx, ch in enumerate(trace.results, start=1):
+        print(
+            f"  #{idx} score={ch.score:.4f} [{ch.lang}] {ch.chunk_id} -> {ch.parent_id} | {ch.url}"
+        )
+    print("-" * 80)
+
+
+if __name__ == "__main__":
+    main()

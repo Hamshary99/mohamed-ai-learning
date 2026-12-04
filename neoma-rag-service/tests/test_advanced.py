@@ -1,0 +1,192 @@
+"""tests/test_advanced.py - Offline tests for Step 16 Reranker & Step 17 Metadata Filters."""
+
+from __future__ import annotations
+
+import httpx
+from qdrant_client import QdrantClient
+
+from ingestion.indexer import index_chunks
+from models.embeddings import l2_normalize
+from retrieval.advanced import AdvancedRetriever
+from retrieval.base import RetrievedChunk
+from retrieval.bm25 import BM25Index
+from retrieval.dense import ParentStore
+from retrieval.filters import build_qdrant_filter, extract_query_filters
+from retrieval.reranker import CloudflareReranker
+
+
+def test_extract_query_filters_and_qdrant_filter_construction() -> None:
+    """Filter extractor infers FR/EN lang, single campus, academic year, and program hints."""
+    f1 = extract_query_filters(
+        "What tuition fee exemption does CROUS Level 4 get in PGE for 2026/2027 at Reims?"
+    )
+    assert f1.lang == "en"
+    assert f1.campus == "Reims"
+    assert f1.academic_year == "2026-27"
+    assert f1.program_hint == "master-management"
+
+    f2 = extract_query_filters(
+        "Quel est le classement Eduniversal 2026 du programme TEMA à Paris et Rouen ?"
+    )
+    assert f2.lang == "fr"
+    assert f2.campus is None  # Multi-campus mention should not pin a single campus
+    assert f2.program_hint == "tema"
+
+    qf = build_qdrant_filter(lang=f1.lang, campus=f1.campus, academic_year=f1.academic_year)
+    assert qf is not None
+    assert len(qf.must or []) == 3
+
+
+def test_cloudflare_reranker_reorders_candidates_by_cross_encoder_score() -> None:
+    """CloudflareReranker parses response scores and promotes the true match to rank #1."""
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(
+            200,
+            json={
+                "success": True,
+                "result": {"response": [{"id": 1, "score": 0.991}, {"id": 0, "score": 0.04}]},
+            },
+        )
+    )
+    reranker = CloudflareReranker(
+        account_id="acc",
+        api_token="tok",
+        model_name="@cf/baai/bge-reranker-base",
+        base_url="https://mock.cf.test/v4",
+        transport=transport,
+    )
+    candidates = [
+        RetrievedChunk(
+            "c0", "p0", "https://neoma-bs.com/other", 0.7, "en", "", "", [], None, None, "noise"
+        ),
+        RetrievedChunk(
+            "c1",
+            "p1",
+            "https://neoma-bs.com/bba",
+            0.65,
+            "en",
+            "",
+            "",
+            [],
+            None,
+            None,
+            "Global BBA 14,000 EUR",
+        ),
+    ]
+    out = reranker.rerank("Global BBA fees?", candidates, top_k=2)
+    assert out[0].chunk_id == "c1"
+    assert out[0].score == 0.991
+
+
+class _TieEmbedder:
+    provider = "fake"
+    model_name = "fake-4d"
+    dimensions = 4
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self.embed_query(t) for t in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        low = text.lower()
+        if "caf" in low or "housing" in low or "logement" in low:
+            return l2_normalize([0.0, 1.0, 0.0, 0.0])
+        return l2_normalize([1.0, 0.0, 0.0, 0.0])
+
+
+class _TieReranker:
+    provider = "fake-rerank"
+    model_name = "fake"
+
+    def rerank(
+        self, query: str, candidates: list[RetrievedChunk], top_k: int = 5
+    ) -> list[RetrievedChunk]:
+        # Simulate query-aware cross-encoder where EN & FR TEMA twins tie on a TEMA query.
+        want = "housing" if "caf" in query.lower() or "logement" in query.lower() else "tema"
+        scored = []
+        for ch in candidates:
+            score = 0.95 if want in ch.url else 0.10
+            scored.append(RetrievedChunk(**{**ch.__dict__, "score": score}))
+        scored.sort(key=lambda c: c.score, reverse=True)
+        return scored[:top_k]
+
+
+def test_advanced_retriever_fixes_fr_en_twin_while_preserving_cross_lingual() -> None:
+    """FR query pins FR TEMA twin to #1, while FR query on EN-only CAF still hits #1."""
+    chunks = [
+        {
+            "chunk_id": "tema_en_c0",
+            "parent_id": "tema_en_p0",
+            "doc_url": "https://neoma-bs.com/programmes/tema",
+            "slice_id": "programs",
+            "source_type": "official_site",
+            "doc_type": "program_page",
+            "lang": "en",
+            "title": "TEMA",
+            "section": "Ranking",
+            "campus": ["Reims", "Rouen", "Paris"],
+            "program": "TEMA",
+            "academic_year": "2027-28",
+            "scraped_at": "2026-11-28T12:00:00+00:00",
+            "content_hash": "h1",
+            "breadcrumb": "[TEMA EN]",
+            "text": "TEMA 1st rank Eduniversal 2025 on Reims, Rouen, Paris.",
+            "token_count": 10,
+        },
+        {
+            "chunk_id": "tema_fr_c0",
+            "parent_id": "tema_fr_p0",
+            "doc_url": "https://neoma-bs.fr/formations/tema",
+            "slice_id": "programs",
+            "source_type": "official_site",
+            "doc_type": "program_page",
+            "lang": "fr",
+            "title": "TEMA",
+            "section": "Classement",
+            "campus": ["Reims", "Rouen", "Paris"],
+            "program": "TEMA",
+            "academic_year": "2027-28",
+            "scraped_at": "2026-11-28T12:00:00+00:00",
+            "content_hash": "h2",
+            "breadcrumb": "[TEMA FR]",
+            "text": "TEMA 1ère place Eduniversal 2026 sur Reims, Rouen, Paris.",
+            "token_count": 10,
+        },
+        {
+            "chunk_id": "caf_en_c0",
+            "parent_id": "caf_en_p0",
+            "doc_url": "https://neoma-bs.com/welcome-to-neoma/step-7-5-housing-allowance",
+            "slice_id": "welcome_onboarding",
+            "source_type": "official_site",
+            "doc_type": "onboarding_page",
+            "lang": "en",
+            "title": "Housing allowance",
+            "section": "CAF",
+            "campus": [],
+            "program": None,
+            "academic_year": None,
+            "scraped_at": "2026-11-28T12:00:00+00:00",
+            "content_hash": "h3",
+            "breadcrumb": "[CAF EN]",
+            "text": "Apply online for CAF housing allowance within your first month.",
+            "token_count": 11,
+        },
+    ]
+
+    client = QdrantClient(":memory:")
+    embedder = _TieEmbedder()
+    index_chunks(chunks, embedder, client, "neoma_adv_test", verbose=False)
+    adv = AdvancedRetriever(
+        client=client,
+        embedder=embedder,
+        bm25_index=BM25Index(chunks),
+        parent_store=ParentStore({"tema_fr_p0": "FULL FR PARENT: TEMA Eduniversal 2026."}),
+        reranker=_TieReranker(),
+        collection_name="neoma_adv_test",
+    )
+
+    fr_hits = adv.retrieve("Quel est le classement Eduniversal 2026 du programme TEMA ?", top_k=2)
+    assert fr_hits[0].url == "https://neoma-bs.fr/formations/tema"
+    assert "Eduniversal 2026" in fr_hits[0].context_text
+
+    xling_hits = adv.retrieve("Comment demander l'aide au logement CAF ?", top_k=2)
+    assert xling_hits[0].url == "https://neoma-bs.com/welcome-to-neoma/step-7-5-housing-allowance"

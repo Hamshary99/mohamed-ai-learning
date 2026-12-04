@@ -99,6 +99,59 @@ HyDE bridges the semantic gap between a brief question and a comprehensive answe
 
 ---
 
+## Production Implementation Notes: Baseline RAG Retrieval Chain & Strict Semantic Cache
+
+Before layering on LLM-driven query transformations (Multi-Query Expansion, HyDE), a reliable baseline retrieval chain needs two foundations: a **traceable Parent-Child retrieval path** and a **strict semantic cache** that cuts latency and LLM token spend without returning wrong lookalike answers.
+
+### 1. The 4-Step Baseline Retrieval Chain (Small-to-Big)
+
+```text
+  User Query (FR or EN)
+          │
+          ▼
+  [Step 1] Embed Query ──────────▶ 1024d unit vector (Cloudflare @cf/baai/bge-m3)
+          │
+          ├──▶ [Optional] Strict Semantic Cache Check (Qdrant `neoma_query_cache`)
+          │        ├── HIT  (cosine >= 0.94 + same digits/entities + fresh corpus) ──▶ Return cached answer (0 LLM tokens)
+          │        └── MISS ──┐
+          │                   ▼
+  [Step 2] Search Children ◀──┘   Oversample top_k * 2 small child chunks in Qdrant (Distance.COSINE)
+          │
+          ▼
+  [Step 3] Expand to Parents      Deduplicate by parent_id; swap child text for full section from parents.jsonl (O(1))
+          │
+          ▼
+  [Step 4] Format Context         Assemble numbered [Source i] blocks (URL, Lang, Program, Year) -> LLM Prompt
+```
+
+* **Step 1 — Query Embedding (`embed_query`):** Converts the raw question into a unit-length dense vector (`||v|| = 1.0`). Normalizing once lets Qdrant execute Cosine ranking at SIMD Dot-Product speed.
+* **Step 2 — Oversampled Child Search (`search_children`):** Searches small ~250-token child chunks (sharp semantic focus) with `limit = top_k * 2`. Oversampling ensures that if two sibling children from the same section match, deduplicating them still leaves `top_k` distinct parent sections.
+* **Step 3 — Parent Deduplication & Expansion (`expand_to_parents`):** Keeps the highest-scoring child per `parent_id` and replaces the short child snippet with its full parent section from an in-memory `parents.jsonl` dictionary (`~0.07 ms`). For example, an English query on NEOMA's Erasmus+ 2021-2027 strategy matched the French-only policy PDF at rank `#1` (`0.7838`) and expanded from a `963`-character child to the full `2,417`-character parent section.
+* **Step 4 — Structured Context Assembly (`format_context`):** Prefixes every expanded parent with `[Source i] | URL | Lang | Program | Year` and returns a deduplicated URL list so the LLM can ground and cite every claim.
+
+### 2. Strict Semantic Query Caching (Zero Extra Infrastructure)
+
+Because every incoming query is already embedded for retrieval, a second lightweight Qdrant collection (`neoma_query_cache`) provides semantic caching for zero additional infrastructure cost. However, naive similarity-only caching is dangerous in factual domains: *"CROUS Level 4 exemption"* and *"CROUS Level 5 exemption"* can score very high cosine similarity despite having completely different answers.
+
+To make semantic caching safe, four strict gates are enforced in sequence:
+
+1. **Empirically Calibrated Cosine Threshold (`>= 0.94` for `bge-m3`):** Live calibration against `bge-m3` showed a near-identical paraphrase scored `0.9577` (rejected at `0.96`, accepted at `0.94`), while a single-digit swap (`Level 4` vs. `Level 5`) scored `0.9180` and a program swap (`PGE` vs. `Global BBA`) scored `0.8374`.
+2. **Deterministic Digit & Entity Guard:** Extract all numbers, intake years (`2026`, `2027`), campuses (`reims`, `rouen`, `paris`), and program/domain acronyms (`bba`, `mim`, `pge`, `crous`, `caf`, `erasmus`). Reject any cache candidate whose extracted guard set does not match the incoming query — even at `1.00` cosine similarity.
+3. **Corpus-Version Auto-Invalidation:** Tag every cached entry with a short SHA-256 fingerprint of `chunks.jsonl` (`corpus_version`). Whenever a re-crawl updates fees or deadlines, the fingerprint changes and old cached answers are ignored automatically.
+4. **TTL & Evaluation Bypass:** Expire entries after a fixed TTL (e.g., 7 days) and disable the cache (`SEMANTIC_CACHE_ENABLED=false`) during evaluation runs so benchmarks always measure real retrieval and prompt changes.
+
+### 3. Measured Hybrid Weight Sweet Spot (Bridge to Query Expansion)
+
+On the 20-question bilingual benchmark (`7 EN`, `7 FR`, `6 cross-lingual`), sweeping linear fusion (`alpha * norm(Dense) + (1 - alpha) * norm(BM25)`) confirmed a clear trade-off curve:
+
+* **Pure Dense (`1.00 / 0.00`):** `19/20` Hit@1 (`MRR@5 = 0.950`, `6/6` cross-lingual) — missed exact acronym `"Global BBA"` (`#6`) because generic terms (*"frais de scolarité"*, *"campus"*) dominated the sentence average.
+* **Sweet Spot (`0.65 Dense / 0.35 BM25`):** `20/20` Hit@1, `20/20` Hit@5, `MRR@5 = 1.000`, `6/6` cross-lingual (`Global BBA` jumped `#6 -> #1`).
+* **Too Much BM25 (`<= 0.35 Dense`):** Cross-lingual Hit@1 dropped (`6/6 -> 5/6`) because French and English queries share few exact lexical tokens.
+
+**When to add Query Expansion next:** Once the baseline chain, hybrid `0.65 / 0.35` fusion, and evaluation suite are measured on the full corpus, **Multi-Query Expansion** or **Sub-Question Decomposition** becomes worthwhile specifically for vague or multi-part student queries (e.g., *"Compare Global BBA and MiM tuition and campuses"*), where a single vector cannot cover two distinct targets at once.
+
+---
+
 ## What This Part Means (Plain-English Conclusion)
 
 Intra-retrieval is the **search engine** of RAG. Pure vector search understands meaning but fails on exact codes and acronyms; pure keyword search (BM25) nails exact terms but misses synonyms. Combining both in **Hybrid Search with RRF** is the production default because it blends rank positions cleanly without score-scale distortion. When user questions are vague, multi-part, or phrased differently from the source documents, **Query Transformation** techniques (Multi-Query, Sub-Question Decomposition, and HyDE) reshape the query before searching — trading extra LLM latency for higher recall.

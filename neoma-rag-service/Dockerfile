@@ -44,14 +44,10 @@ RUN groupadd --system appgroup && useradd --system --gid appgroup appuser
 # 4. Copy prebuilt virtualenv from Stage 1 (no pip/build artifacts left behind)
 COPY --from=builder /opt/venv /opt/venv
 
-# 5. Copy all application source packages in one clean layer
+# 5. Copy all application source packages in one clean layer (code-only; all data lives in Qdrant)
 COPY src/ ./src/
 
-# 6. Copy clean runtime corpus artifacts required by BM25 + ParentStore
-COPY data/clean/chunks.jsonl ./data/clean/chunks.jsonl
-COPY data/clean/parents.jsonl ./data/clean/parents.jsonl
-
-# 7. Create writable log directory and hand ownership to non-root user
+# 6. Create writable log directory and hand ownership to non-root user
 RUN mkdir -p /app/data/logs && chown -R appuser:appgroup /app
 
 USER appuser

@@ -11,10 +11,14 @@ from ingestion.indexer import (
     build_chunk_payload,
     ensure_collection,
     index_chunks,
+    read_corpus_version,
     resolve_qdrant_connection,
+    sync_corpus_to_qdrant,
     verify_query,
 )
 from models.embeddings import l2_normalize
+from retrieval.cache import LiveCorpusVersion
+from retrieval.dense import QdrantParentStore
 
 REQUIRED_METADATA_FIELDS = {
     "url",
@@ -177,3 +181,75 @@ def test_resolve_qdrant_connection_prefers_cloud_and_falls_back_to_local(
     monkeypatch.setenv("QDRANT_URL", "")
     with pytest.raises(ValueError, match="QDRANT_CLUSTER_ENDPOINT"):
         resolve_qdrant_connection()
+
+
+def test_sync_corpus_to_qdrant_parents_chunks_live_version_and_prune() -> None:
+    """All-in-Qdrant sync writes parents -> dense+sparse chunks -> corpus_version and prunes."""
+    client = QdrantClient(":memory:")
+    embedder = FakeEmbedder()
+    chunks = _sample_chunks()
+    parents = [
+        {
+            "parent_id": "doc1_p000",
+            "doc_url": "https://neoma-bs.com/programmes/master-management",
+            "title": "Master in Management",
+            "section": "Tuition Fees",
+            "lang": "en",
+            "content_hash": "p_hash_1",
+            "text": "FULL PARENT: Master in Management tuition fee is 18,000 EUR per year.",
+        },
+        {
+            "parent_id": "doc2_p000",
+            "doc_url": "https://neoma-bs.com/about-neoma/campuses/reims",
+            "title": "Reims Campus",
+            "section": "Overview",
+            "lang": "en",
+            "content_hash": "p_hash_2",
+            "text": "FULL PARENT: Reims campus has two sites connected by tramway.",
+        },
+    ]
+
+    first = sync_corpus_to_qdrant(
+        parents=parents,
+        chunks=chunks,
+        embedder=embedder,
+        client=client,
+        chunks_collection="neoma_chunks_sync",
+        parents_collection="neoma_parents_sync",
+        verbose=False,
+    )
+    assert first.parents.indexed == 2
+    assert first.chunks.indexed == 2
+    assert read_corpus_version(client, "neoma_parents_sync") == first.corpus_version
+
+    # QdrantParentStore batch-fetches full parent text with zero JSONL files.
+    pstore = QdrantParentStore(client=client, collection_name="neoma_parents_sync")
+    fetched = pstore.get_many(["doc1_p000", "doc2_p000"])
+    assert "18,000 EUR" in fetched["doc1_p000"]
+    assert "tramway" in fetched["doc2_p000"]
+
+    # LiveCorpusVersion caches within TTL and refreshes after TTL expires when corpus changes.
+    live_ver = LiveCorpusVersion(
+        client=client,
+        parents_collection="neoma_parents_sync",
+        ttl_seconds=60.0,
+    )
+    assert live_ver(now=100.0) == first.corpus_version
+
+    # Drop doc2 and re-sync with prune_stale=True -> version changes and stale records are removed.
+    second = sync_corpus_to_qdrant(
+        parents=[parents[0]],
+        chunks=[chunks[0]],
+        embedder=embedder,
+        client=client,
+        chunks_collection="neoma_chunks_sync",
+        parents_collection="neoma_parents_sync",
+        prune_stale=True,
+        verbose=False,
+    )
+    assert second.corpus_version != first.corpus_version
+    assert second.pruned_chunks == 1
+    assert second.pruned_parents == 1
+    assert live_ver(now=110.0) == first.corpus_version  # still inside 60s TTL
+    assert live_ver(now=170.0) == second.corpus_version  # refreshed after TTL
+    assert pstore.get("doc2_p000") is None

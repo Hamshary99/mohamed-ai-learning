@@ -3,8 +3,8 @@
 Pipeline:
   1. Extract query metadata (lang, campus, academic_year) via filters.py.
   2. Build a ~15-chunk candidate pool from two passes:
-     - Unfiltered hybrid search (0.65 dense + 0.35 BM25) for cross-lingual recall.
-     - Metadata-filtered Qdrant search so same-language / matching-year chunks enter the pool.
+     - Unfiltered hybrid search (0.65 dense + 0.35 sparse BM25) for cross-lingual recall.
+     - Metadata-filtered Qdrant dense search so same-language / matching-year chunks enter.
   3. Rerank the pool with the cross-encoder, blend with hybrid scores, apply metadata tiebreakers.
   4. Return the top_k parent-expanded chunks formatted with source URLs.
 """
@@ -20,11 +20,15 @@ from pathlib import Path
 from dotenv import load_dotenv
 from qdrant_client import QdrantClient
 
-from ingestion.indexer import create_qdrant_client
+from ingestion.indexer import (
+    DEFAULT_PARENTS_COLLECTION,
+    DENSE_VECTOR_NAME,
+    create_qdrant_client,
+)
 from models.embeddings import EmbeddingClient, create_embedding_client
 from retrieval.base import RetrievalTrace, RetrievedChunk
-from retrieval.bm25 import BM25Index
-from retrieval.dense import ParentStore, format_context
+from retrieval.bm25 import BM25Index, BM25Searcher, QdrantBM25Searcher
+from retrieval.dense import ParentLookup, ParentStore, QdrantParentStore, format_context
 from retrieval.filters import QueryFilters, build_qdrant_filter, extract_query_filters
 from retrieval.hybrid import HybridRetriever, _chunk_from_payload
 from retrieval.reranker import Reranker, create_reranker
@@ -87,8 +91,8 @@ class AdvancedRetriever:
         self,
         client: QdrantClient,
         embedder: EmbeddingClient,
-        bm25_index: BM25Index,
-        parent_store: ParentStore,
+        bm25_index: BM25Searcher,
+        parent_store: ParentLookup,
         reranker: Reranker | None = None,
         collection_name: str = "neoma_knowledge_base",
         dense_weight: float = 0.65,
@@ -122,6 +126,7 @@ class AdvancedRetriever:
         query_vector: list[float],
         filters: QueryFilters,
         limit: int,
+        exclude_parent_ids: set[str] | None = None,
     ) -> list[RetrievedChunk]:
         """Run a metadata-filtered Qdrant search (relaxes to lang-only if fewer than 3 hits)."""
         strict_filter = build_qdrant_filter(
@@ -132,6 +137,7 @@ class AdvancedRetriever:
         points = self.client.query_points(
             collection_name=self.collection_name,
             query=query_vector,
+            using=DENSE_VECTOR_NAME,
             query_filter=strict_filter,
             limit=limit,
             with_payload=True,
@@ -143,6 +149,7 @@ class AdvancedRetriever:
             extra = self.client.query_points(
                 collection_name=self.collection_name,
                 query=query_vector,
+                using=DENSE_VECTOR_NAME,
                 query_filter=lang_filter,
                 limit=limit,
                 with_payload=True,
@@ -150,9 +157,26 @@ class AdvancedRetriever:
             seen_ids = {pt.id for pt in points}
             points = list(points) + [pt for pt in extra if pt.id not in seen_ids]
 
+        skip_parents = exclude_parent_ids or set()
+        fresh_points: list[tuple[dict[str, object], float, str]] = []
+        seen_local: set[str] = set()
+        for pt in points:
+            payload = dict(pt.payload or {})
+            pid = str(payload.get("parent_id", ""))
+            dedup_key = pid or str(payload.get("chunk_id", pt.id))
+            if dedup_key in skip_parents or dedup_key in seen_local:
+                continue
+            seen_local.add(dedup_key)
+            fresh_points.append((payload, float(pt.score), pid))
+
+        parent_texts = self.parent_store.get_many([pid for _, _, pid in fresh_points if pid])
         return [
-            _chunk_from_payload(dict(pt.payload or {}), float(pt.score), self.parent_store)
-            for pt in points
+            _chunk_from_payload(
+                payload,
+                score,
+                parent_text_override=parent_texts.get(pid) if pid else None,
+            )
+            for payload, score, pid in fresh_points
         ]
 
     def retrieve_from_vector(
@@ -174,11 +198,13 @@ class AdvancedRetriever:
             top_k=self.rerank_candidates,
         )
 
-        # 2. Gather metadata-filtered Qdrant candidates (ensures same-language/year twins enter).
+        # 2. Gather metadata-filtered Qdrant candidates not already in hybrid_trace.
+        hybrid_parent_keys = {ch.parent_id or ch.chunk_id for ch in hybrid_trace.results}
         filtered_hits = self._filtered_qdrant_candidates(
             query_vector,
             filters,
             limit=max(8, top_k * 2),
+            exclude_parent_ids=hybrid_parent_keys,
         )
 
         # 3. Merge both pools and deduplicate by parent_id up to rerank_candidates.
@@ -234,24 +260,36 @@ class AdvancedRetriever:
 
 
 def create_advanced_retriever(
-    chunks_path: Path = Path("data/clean/chunks.jsonl"),
-    parents_path: Path = Path("data/clean/parents.jsonl"),
+    chunks_path: Path | None = None,
+    parents_path: Path | None = None,
     collection_name: str | None = None,
+    parents_collection: str | None = None,
 ) -> AdvancedRetriever:
-    """Factory that builds an AdvancedRetriever from .env settings."""
+    """Factory that builds an All-in-Qdrant AdvancedRetriever from .env settings."""
     load_dotenv()
     client = create_qdrant_client()
     embedder = create_embedding_client()
-    bm25_index = BM25Index.from_jsonl(chunks_path)
-    parent_store = ParentStore.from_jsonl(parents_path)
-    reranker = create_reranker()
     resolved_collection = (
         collection_name or os.getenv("QDRANT_COLLECTION", "neoma_knowledge_base")
     ).strip()
+    resolved_parents = (
+        parents_collection or os.getenv("QDRANT_PARENTS_COLLECTION", DEFAULT_PARENTS_COLLECTION)
+    ).strip()
+    bm25_searcher: BM25Searcher = (
+        BM25Index.from_jsonl(chunks_path)
+        if chunks_path is not None
+        else QdrantBM25Searcher(client=client, collection_name=resolved_collection)
+    )
+    parent_store: ParentLookup = (
+        ParentStore.from_jsonl(parents_path)
+        if parents_path is not None
+        else QdrantParentStore(client=client, collection_name=resolved_parents)
+    )
+    reranker = create_reranker()
     return AdvancedRetriever(
         client=client,
         embedder=embedder,
-        bm25_index=bm25_index,
+        bm25_index=bm25_searcher,
         parent_store=parent_store,
         reranker=reranker,
         collection_name=resolved_collection,

@@ -12,6 +12,7 @@ import json
 import re
 import time
 import unicodedata
+from collections.abc import Callable
 from typing import Any
 
 from graph.state import IntentType, RAGState
@@ -122,7 +123,7 @@ class GraphNodes:
         chat_model: ChatModel,
         router_model: ChatModel | None = None,
         cache: SemanticQueryCache | None = None,
-        corpus_version: str = "v1",
+        corpus_version: str | Callable[[], str] = "v1",
         max_retries: int = 1,
         low_score_threshold: float = 0.25,
         high_score_threshold: float = 0.72,
@@ -137,6 +138,10 @@ class GraphNodes:
         self.max_retries = max_retries
         self.low_score_threshold = low_score_threshold
         self.high_score_threshold = high_score_threshold
+
+    def _current_corpus_version(self) -> str:
+        """Resolve static or live TTL-cached corpus_version for cache lookup/storage."""
+        return self.corpus_version() if callable(self.corpus_version) else self.corpus_version
 
     def _record(
         self,
@@ -175,7 +180,7 @@ class GraphNodes:
                 question,
                 query_vector,
                 lang=lang,
-                corpus_version=self.corpus_version,
+                corpus_version=self._current_corpus_version(),
             )
             if cached is not None:
                 trace, timings = self._record(
@@ -418,7 +423,7 @@ class GraphNodes:
                 answer=resp.text,
                 sources=final_sources,
                 lang=lang,
-                corpus_version=self.corpus_version,
+                corpus_version=self._current_corpus_version(),
             )
 
         trace, timings = self._record(state, "generate", (time.perf_counter() - t0) * 1000)

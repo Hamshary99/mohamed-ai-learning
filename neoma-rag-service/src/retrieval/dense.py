@@ -1,10 +1,10 @@
-"""retrieval/dense.py - Step 11 baseline Parent-Child dense retriever over Qdrant.
+"""retrieval/dense.py - Step 11 Parent-Child dense retriever over Qdrant (live Qdrant or JSONL).
 
 Wiring:
   Input:  raw user question (str) + top_k (default 5)
   Step 1: embed_query()      -> unit-length 1024d vector (Cloudflare @cf/baai/bge-m3)
-  Step 2: search_children()  -> oversampled Qdrant Cosine search on 3,528 small child chunks
-  Step 3: expand_to_parents()-> deduplicate by parent_id & swap in full sections from parents.jsonl
+  Step 2: search_children()  -> oversampled Qdrant Cosine search on named 'dense' child vectors
+  Step 3: expand_to_parents()-> deduplicate by parent_id & batch-fetch full parents from Qdrant
   Step 4: format_context()   -> numbered [Source i] blocks + deduplicated source URLs for the LLM
   Output: RetrievalTrace (or list[RetrievedChunk] via Retriever.retrieve)
 """
@@ -16,18 +16,39 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from dotenv import load_dotenv
 from qdrant_client import QdrantClient
 
-from ingestion.indexer import create_qdrant_client
+from ingestion.indexer import (
+    DEFAULT_PARENTS_COLLECTION,
+    DENSE_VECTOR_NAME,
+    create_qdrant_client,
+    parent_point_id,
+)
 from models.embeddings import EmbeddingClient, create_embedding_client
 from retrieval.base import RetrievalTrace, RetrievedChunk
 
 
+class ParentLookup(Protocol):
+    """Strategy contract for Small-to-Big parent section lookup (live Qdrant or in-memory)."""
+
+    def get(self, parent_id: str) -> str | None:
+        """Return full parent Markdown text for one parent_id, or None if missing."""
+        ...
+
+    def get_many(self, parent_ids: list[str]) -> dict[str, str]:
+        """Batch-fetch full parent Markdown texts for multiple parent_ids."""
+        ...
+
+    def __len__(self) -> int:
+        """Return approximate number of stored parent sections."""
+        ...
+
+
 class ParentStore:
-    """In-memory O(1) lookup table mapping parent_id -> full section text from parents.jsonl."""
+    """In-memory O(1) lookup table mapping parent_id -> full section text (tests & local JSONL)."""
 
     def __init__(self, parents_by_id: dict[str, str]) -> None:
         self._parents = parents_by_id
@@ -50,8 +71,62 @@ class ParentStore:
         """Return full parent Markdown text for a parent_id, or None if missing."""
         return self._parents.get(parent_id)
 
+    def get_many(self, parent_ids: list[str]) -> dict[str, str]:
+        """Batch-fetch parent texts from the in-memory dictionary."""
+        return {
+            pid: self._parents[pid]
+            for pid in parent_ids
+            if pid and pid in self._parents
+        }
+
     def __len__(self) -> int:
         return len(self._parents)
+
+
+class QdrantParentStore:
+    """Live Qdrant-backed parent store (1 batch retrieve per query, zero baked JSONL files)."""
+
+    def __init__(
+        self,
+        client: QdrantClient,
+        collection_name: str = DEFAULT_PARENTS_COLLECTION,
+    ) -> None:
+        self.client = client
+        self.collection_name = collection_name
+
+    def get_many(self, parent_ids: list[str]) -> dict[str, str]:
+        """Fetch all requested parent sections in a single Qdrant batch retrieve call."""
+        unique_ids = list(dict.fromkeys(pid for pid in parent_ids if pid))
+        if not unique_ids:
+            return {}
+        point_ids = [parent_point_id(pid) for pid in unique_ids]
+        records = self.client.retrieve(
+            collection_name=self.collection_name,
+            ids=point_ids,
+            with_payload=["parent_id", "text"],
+            with_vectors=False,
+        )
+        found: dict[str, str] = {}
+        for rec in records:
+            payload = rec.payload or {}
+            pid = str(payload.get("parent_id", ""))
+            text = payload.get("text")
+            if pid and text:
+                found[pid] = str(text)
+        return found
+
+    def get(self, parent_id: str) -> str | None:
+        """Fetch a single parent section by parent_id from Qdrant."""
+        if not parent_id:
+            return None
+        return self.get_many([parent_id]).get(parent_id)
+
+    def __len__(self) -> int:
+        """Return live count of points in the Qdrant parents collection (0 if unreachable)."""
+        try:
+            return int(self.client.count(collection_name=self.collection_name, exact=False).count)
+        except Exception:  # noqa: BLE001
+            return 0
 
 
 def format_context(chunks: list[RetrievedChunk]) -> tuple[str, list[str]]:
@@ -80,11 +155,11 @@ class DenseRetriever:
         self,
         client: QdrantClient,
         embedder: EmbeddingClient,
-        parent_store: ParentStore,
+        parent_store: ParentLookup,
         collection_name: str = "neoma_knowledge_base",
         oversample_factor: int = 2,
     ) -> None:
-        """Bind Qdrant client, embedding client, and ParentStore for baseline dense retrieval."""
+        """Bind Qdrant client, embedding client, and ParentLookup for baseline dense retrieval."""
         self.client = client
         self.embedder = embedder
         self.parent_store = parent_store
@@ -100,46 +175,48 @@ class DenseRetriever:
         response = self.client.query_points(
             collection_name=self.collection_name,
             query=query_vector,
+            using=DENSE_VECTOR_NAME,
             limit=limit,
             with_payload=True,
         )
         return list(response.points)
 
     def expand_to_parents(self, points: list[Any], top_k: int) -> list[RetrievedChunk]:
-        """Step 3: Deduplicate child hits by parent_id and expand each to its full parent text."""
+        """Step 3: Deduplicate child hits by parent_id and batch-expand to full parent texts."""
         seen_parents: set[str] = set()
-        results: list[RetrievedChunk] = []
+        selected: list[tuple[dict[str, Any], float, str]] = []
 
         for pt in points:
-            payload = pt.payload or {}
+            payload = dict(pt.payload or {})
             parent_id = str(payload.get("parent_id", ""))
             dedup_key = parent_id or str(payload.get("chunk_id", pt.id))
             if dedup_key in seen_parents:
                 continue
             seen_parents.add(dedup_key)
+            selected.append((payload, float(pt.score), parent_id))
+            if len(selected) >= top_k:
+                break
 
-            child_text = str(payload.get("text", ""))
-            parent_text = self.parent_store.get(parent_id) if parent_id else None
+        parent_texts = self.parent_store.get_many([pid for _, _, pid in selected if pid])
 
+        results: list[RetrievedChunk] = []
+        for payload, score, parent_id in selected:
             results.append(
                 RetrievedChunk(
                     chunk_id=str(payload.get("chunk_id", "")),
                     parent_id=parent_id,
                     url=str(payload.get("url", "")),
-                    score=round(float(pt.score), 4),
+                    score=round(score, 4),
                     lang=str(payload.get("lang", "")),
                     title=str(payload.get("title", "")),
                     section=str(payload.get("section", "")),
                     campus=list(payload.get("campus") or []),
                     program=payload.get("program"),
                     academic_year=payload.get("academic_year"),
-                    child_text=child_text,
-                    parent_text=parent_text,
+                    child_text=str(payload.get("text", "")),
+                    parent_text=parent_texts.get(parent_id) if parent_id else None,
                 )
             )
-            if len(results) >= top_k:
-                break
-
         return results
 
     def retrieve_from_vector(
@@ -190,17 +267,25 @@ class DenseRetriever:
 
 
 def create_dense_retriever(
-    parents_path: Path = Path("data/clean/parents.jsonl"),
+    parents_path: Path | None = None,
     collection_name: str | None = None,
+    parents_collection: str | None = None,
 ) -> DenseRetriever:
-    """Factory wiring QdrantClient, EmbeddingClient, and ParentStore from .env."""
+    """Factory wiring QdrantClient, EmbeddingClient, and live QdrantParentStore from .env."""
     load_dotenv()
     client = create_qdrant_client()
     embedder = create_embedding_client()
-    parent_store = ParentStore.from_jsonl(parents_path)
     resolved_collection = (
         collection_name or os.getenv("QDRANT_COLLECTION", "neoma_knowledge_base")
     ).strip()
+    resolved_parents = (
+        parents_collection or os.getenv("QDRANT_PARENTS_COLLECTION", DEFAULT_PARENTS_COLLECTION)
+    ).strip()
+    parent_store: ParentLookup = (
+        ParentStore.from_jsonl(parents_path)
+        if parents_path is not None
+        else QdrantParentStore(client=client, collection_name=resolved_parents)
+    )
     return DenseRetriever(
         client=client,
         embedder=embedder,
@@ -215,15 +300,7 @@ def run_retrieval_pipeline(
     top_k: int = 5,
     verbose: bool = True,
 ) -> RetrievalTrace:
-    """End-to-end retrieval orchestrator called by main(), detailing every retrieval stage.
-
-    Stages executed in order:
-      1. Query Embedding:     Convert the user's raw question into a 1024d unit vector.
-      2. Child Vector Search: Query Qdrant Cosine index (oversampled top_k * 2) for sharp matches.
-      3. Parent Expansion:    Deduplicate hits by parent_id and swap small children for full parents
-                              from data/clean/parents.jsonl so tables & rules stay intact.
-      4. Context Assembly:    Build numbered [Source i] blocks + deduplicated URLs ready for LLM.
-    """
+    """End-to-end retrieval orchestrator called by main(), detailing every retrieval stage."""
     trace = retriever.retrieve_with_trace(query, top_k=top_k)
     if not verbose:
         return trace
@@ -240,7 +317,7 @@ def run_retrieval_pipeline(
     )
     print(
         f"[Step 3] Expand to parents -> {trace.unique_parents_count} unique parents "
-        f"(loaded {len(retriever.parent_store):,} from parents.jsonl) in {trace.expand_ms:.2f} ms"
+        f"in {trace.expand_ms:.2f} ms"
     )
     for idx, ch in enumerate(trace.results, start=1):
         child_len = len(ch.child_text)
@@ -268,7 +345,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Inspect Step 11 Parent-Child dense retrieval.")
     parser.add_argument("query", type=str, help="User question in English or French.")
     parser.add_argument("--top-k", type=int, default=5, help="Number of unique parents to return.")
-    parser.add_argument("--parents", type=Path, default=Path("data/clean/parents.jsonl"))
+    parser.add_argument(
+        "--parents",
+        type=Path,
+        default=None,
+        help="Optional local parents.jsonl override (default: live Qdrant neoma_parents).",
+    )
     args = parser.parse_args()
 
     retriever = create_dense_retriever(parents_path=args.parents)

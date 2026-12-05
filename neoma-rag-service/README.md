@@ -4,7 +4,9 @@ Bilingual (FR + EN) RAG service grounded in official NEOMA Business School pages
 
 ## Data Sources & Compliance
 
-Configured in [`crawler/sources.yaml`](crawler/sources.yaml) from NEOMA's shared Drupal sitemap (`https://neoma-bs.fr/sitemap.xml`, covering both `neoma-bs.fr` and `neoma-bs.com` with `<lastmod>` and `hreflang`).
+**Files:** [`src/crawler/sources.yaml`](src/crawler/sources.yaml), [`src/crawler/config.py`](src/crawler/config.py), [`src/crawler/sitemap.py`](src/crawler/sitemap.py), [`src/crawler/robots.py`](src/crawler/robots.py), [`src/crawler/fetcher.py`](src/crawler/fetcher.py), [`src/crawler/public_pdfs.py`](src/crawler/public_pdfs.py), [`src/crawler/run.py`](src/crawler/run.py), [`tests/test_crawler.py`](tests/test_crawler.py).
+
+Configured in [`src/crawler/sources.yaml`](src/crawler/sources.yaml) from NEOMA's shared Drupal sitemap (`https://neoma-bs.fr/sitemap.xml`, covering both `neoma-bs.fr` and `neoma-bs.com` with `<lastmod>` and `hreflang`).
 
 **Scope (239 HTML pages + ≤15 public PDFs):**
 - **Included:** Programs (`119`), Campuses & About (`58`), Student Support (`42`), International Onboarding (`20`, EN-only), and linked public PDFs (`≤15`).
@@ -24,35 +26,26 @@ Configured in [`crawler/sources.yaml`](crawler/sources.yaml) from NEOMA's shared
 
 ## Chunking & Ingestion Strategy
 
-> **Decision Note:** Plain Recursive + Heading-Aware splitting alone would have been fine without important PDFs. Combining layout-aware parsing with **Parent-Child (Small-to-Big)** is the best bet for now, with **Contextual Retrieval** as the gold-standard upgrade when token budget allows.
+**Files:** [`src/ingestion/cleaner.py`](src/ingestion/cleaner.py), [`src/ingestion/pdf_parser.py`](src/ingestion/pdf_parser.py), [`src/ingestion/metadata.py`](src/ingestion/metadata.py), [`src/ingestion/chunker.py`](src/ingestion/chunker.py), [`src/ingestion/run.py`](src/ingestion/run.py), [`tests/test_ingestion.py`](tests/test_ingestion.py).
 
-```text
-  HTML (trafilatura) ──┐
-                       ├──▶ Clean Markdown + Dedup (content_hash)
-  PDFs (Docling/MuPDF) ┘                   │
-                                           ▼
-                         Split by Headings (# / ## / ###)
-                         Keep tables & fee lists intact
-                         ──▶ Parent Chunks (~800–1,000 tokens)
-                                    │                │
-                         Store by parent_id          ▼
-                                    │     Recursive Split (~250 tokens,
-                                    │     10% overlap) + Breadcrumb Header
-                                    │     [Program | Lang | Campus | Section]
-                                    │                │
-                                    ▼                ▼
-                             Parent Store     Qdrant (Dense + BM25)
-                                    │                ▲
-                                    │   Match Child ─┘ (sharp recall)
-                                    └──▶ Return Parent to LLM (full context)
-```
+**Decision Note — Why heading-aware recursive splitting alone is not enough:**
+- **Mid-section token cuts:** Long sections under a single heading still get split by token count rather than meaning, separating rules from exceptions and causing pronoun/reference drift (e.g., *"this exemption"*).
+- **Multi-page PDFs:** Our corpus includes official PDFs whose CROUS scholarship and tuition fee tables break if split mid-row.
+- **Chosen fix (Parent-Child + Layout Parsing):** Combine layout-aware PDF parsing with **Parent-Child (Small-to-Big)** — match on sharp ~186-token child chunks, then return the full intact parent section to the LLM.
+- **Future upgrade:** Add **Contextual Retrieval** (LLM-generated chunk summaries) once token budget allows.
 
+![Parent-Child Chunking & Ingestion Flow](docs/diagrams/ingestion-parent-child.svg)
+
+- **Why `<main>` DOM (`BeautifulSoup`) over `trafilatura`:** Benchmarking both across all 4 NEOMA slices showed `trafilatura` dropped all `15` headings on `student-wellness` (`headings=0`) and stripped `<h1>` / procedure headings on `reims` and `step-2-visa`. Parsing `<main>` directly (with boilerplate/PII CSS selectors stripped) preserves `100%` of the heading hierarchy needed for Parent-Child chunking (`trafilatura` stays wired as a fallback Strategy in [`src/ingestion/cleaner.py`](src/ingestion/cleaner.py)).
+- **Why `PyMuPDF` over `Docling` for PDFs:** Layout-aware table detection (`find_tables()` + bounding-box overlap deduplication in [`src/ingestion/pdf_parser.py`](src/ingestion/pdf_parser.py)) keeps all `15` CROUS/fee/Erasmus tables intact as Markdown with zero PyTorch dependency.
 - **Why Parent-Child over plain recursive:** Small child chunks (~250 tokens) match specific fees, deadlines, and policies sharply without vector dilution, while returning the full heading parent (~1,000 tokens) keeps surrounding rules and tables intact for the LLM.
 - **Zero-token context preservation:** Each child chunk is prefixed with a deterministic breadcrumb (`[Program | Lang | Campus | Section]`) so isolated figures never lose which program or intake year they belong to.
 
 ## Embedding Model (Step 9)
 
 **Choice:** Cloudflare Workers AI `@cf/baai/bge-m3` (`1024` dims, Qdrant `Distance.COSINE`).
+
+**Files:** [`src/models/embeddings.py`](src/models/embeddings.py), [`eval/benchmark_embeddings.py`](eval/benchmark_embeddings.py), [`eval/embedding_benchmark_results.json`](eval/embedding_benchmark_results.json).
 
 **Benchmark:** [`eval/benchmark_embeddings.py`](eval/benchmark_embeddings.py) — 20 verified questions (`7 EN`, `7 FR`, `6 cross-lingual`) over a 119-chunk pool (saved in [`eval/embedding_benchmark_results.json`](eval/embedding_benchmark_results.json)).
 
@@ -76,29 +69,32 @@ Configured in [`crawler/sources.yaml`](crawler/sources.yaml) from NEOMA's shared
 - **Verified hybrid sweet spot (`0.65` Dense / `0.35` BM25):** Adding accent-folded FR/EN BM25 at `0.65 / 0.35` lifted `bge-m3` to **`20/20` Hit@1, `20/20` Hit@5, `MRR@5 = 1.000`, `6/6` cross-lingual** (`Global BBA` → `#1`). We'll re-verify this ratio on all `3,528` chunks in Step 15.
 - **No embedding fallback:** Two models = two vector spaces; switching models requires a full re-index.
 
-## Vector Indexing — Qdrant (Step 10)
+## Vector Indexing & All-in-Qdrant Storage (Step 10 + Decoupled Data Plane)
 
-- **Modules:** [`models/embeddings.py`](models/embeddings.py) (Embedding Factory, unit-length L2 normalization, retry backoff) + [`ingestion/indexer.py`](ingestion/indexer.py) + [`docker-compose.yaml`](docker-compose.yaml) (`qdrant/qdrant:v1.13.4`).
+- **Files:** [`src/models/embeddings.py`](src/models/embeddings.py) (Embedding Factory, unit-length L2 normalization, retry backoff), [`src/ingestion/indexer.py`](src/ingestion/indexer.py), [`docker-compose.yaml`](docker-compose.yaml) (`qdrant/qdrant:v1.13.4`), [`tests/test_indexing.py`](tests/test_indexing.py).
 - **Dual-env connection:** Prefers `QDRANT_CLUSTER_ENDPOINT` + `QDRANT_API_KEY` (Qdrant Cloud) when set, falling back cleanly to local `QDRANT_URL` (`http://127.0.0.1:6333`, no API key).
 - **Windows Docker catch:** `http://localhost:6333` stalled `15.4s/req` on IPv6 (`::1`) fallback vs. `0.29s/req` on `127.0.0.1` (`54×` faster).
-- **Verified index:** `3,528 / 3,528` chunks live in collection `neoma_knowledge_base` (`1024`d `Distance.COSINE`, all 9 required metadata fields + `parent_id`, 8 keyword payload indexes, deterministic UUIDv5 point IDs).
-- **Incremental skip:** Re-running `python -m ingestion.indexer` skips all `3,528` unchanged `content_hash` chunks in `1.75s` (`0` embedding API calls).
+- **All-in-Qdrant storage (zero baked data in Docker / Git):**
+  - `neoma_knowledge_base`: `3,528 / 3,528` chunks with **named `dense` (`1024`d `Distance.COSINE` via `bge-m3`) + sparse `bm25` (`Modifier.IDF`, pure-Python FR/EN tokenizer, zero PyTorch)** + 8 keyword payload indexes.
+  - `neoma_parents`: `2,410 / 2,410` full parent sections stored in a vectorless (`vectors_config={}`) Qdrant collection, plus a live `corpus_version` metadata point (`CORPUS_META_POINT_ID`).
+  - **Strict write order on recrawl (`sync_corpus_to_qdrant`):** upserts `neoma_parents` first → `neoma_knowledge_base` second → bumps live `corpus_version` last → optionally prunes deleted IDs. Running containers read `LiveCorpusVersion` (60s TTL) and auto-invalidate stale cache entries with **zero Docker rebuild**.
+- **Incremental skip:** Re-running `python -m ingestion.indexer` skips unchanged `content_hash` parents & chunks (`0` embedding API calls).
 
 ## Baseline RAG Chain & Strict Semantic Cache (Step 11)
 
-- **Modules:** [`retrieval/base.py`](retrieval/base.py) (`Retriever` Strategy protocol), [`retrieval/dense.py`](retrieval/dense.py) (4-step Parent-Child retriever), [`retrieval/cache.py`](retrieval/cache.py) (strict Qdrant semantic cache), [`retrieval/rag_chain.py`](retrieval/rag_chain.py) (grounded bilingual Q&A + citations).
+- **Files:** [`src/retrieval/base.py`](src/retrieval/base.py) (`Retriever` Strategy protocol), [`src/retrieval/dense.py`](src/retrieval/dense.py) (4-step Parent-Child retriever + `QdrantParentStore`), [`src/retrieval/cache.py`](src/retrieval/cache.py) (strict Qdrant semantic cache + `LiveCorpusVersion`), [`src/retrieval/rag_chain.py`](src/retrieval/rag_chain.py) (grounded bilingual Q&A + citations), [`tests/test_retrieval.py`](tests/test_retrieval.py), [`tests/test_cache.py`](tests/test_cache.py).
 - **4-step Parent-Child retrieval (`python -m retrieval.dense "query"`):**
   1. Embed query (`1024`d unit vector via `@cf/baai/bge-m3`).
-  2. Oversample Qdrant child search (`top_k × 2` hits) so sibling deduplication still yields `top_k` parents.
-  3. Deduplicate by `parent_id` and swap in full Markdown sections from `data/clean/parents.jsonl` in O(1) (`~0.07 ms` — e.g. EN Erasmus+ query hit FR-only PDF `#1` at `0.7838`, expanding `963 → 2,417` chars).
+  2. Oversample Qdrant named `dense` child search (`top_k × 2` hits) so sibling deduplication still yields `top_k` parents.
+  3. Deduplicate by `parent_id` and batch-fetch full Markdown sections from Qdrant `neoma_parents` in **1 single `retrieve()` call** (`ParentStore.from_jsonl` remains available for offline unit tests).
   4. Format numbered `[Source i] | URL | Lang | Program | Year` blocks wrapped in `<context>` tags (prompt-injection framing).
 - **Strict Qdrant semantic cache (`neoma_query_cache`, zero extra cost):**
-  - Enforces **4 gates**: live-calibrated Cosine threshold (`>= 0.94`), deterministic **digit/year/program/campus guard** (blocks `Level 4 ≠ 5`, `Reims ≠ Rouen`, `PGE ≠ BBA` even at `1.00`), `chunks.jsonl` SHA-256 `corpus_version` auto-invalidation, and TTL + `--no-cache` eval bypass.
+  - Enforces **4 gates**: live-calibrated Cosine threshold (`>= 0.94`), deterministic **digit/year/program/campus guard** (blocks `Level 4 ≠ 5`, `Reims ≠ Rouen`, `PGE ≠ BBA` even at `1.00`), live Qdrant `corpus_version` auto-invalidation (`60s` TTL), and TTL + `--no-cache` eval bypass.
   - Verified live paraphrase hit: `score = 0.9923`, `0` LLM tokens (`1.3s` vs `4.3s`).
 
 ## Chat Model Layer & Fallbacks (Step 12)
 
-- **Module:** [`models/chat.py`](models/chat.py) — zero-SDK-bloat Factory & `FallbackChat` chain over plain `httpx` (`PRIMARY_CHAT → FALLBACK_CHAT → FAST_ROUTER`), logging per-call tokens, latency, and fallback attempts to `data/logs/token_usage.jsonl`.
+- **Files:** [`src/models/chat.py`](src/models/chat.py) (zero-SDK-bloat Factory & `FallbackChat` chain over plain `httpx`: `PRIMARY_CHAT → FALLBACK_CHAT → FAST_ROUTER`, logging per-call tokens, latency, and fallback attempts to `data/logs/token_usage.jsonl`), [`tests/test_rag_chain.py`](tests/test_rag_chain.py).
 - **Live-verified 3-tier chat stack (chat only — never embeddings):**
   - **Primary:** `gemini` / `gemini-flash-lite-latest` (header auth, skips internal `thought` parts).
   - **Fallback:** `cloudflare` / `@cf/mistralai/mistral-small-3.1-24b-instruct` (native FR+EN via Cloudflare's renewing daily free quota, replacing Mistral's paid-only API).
@@ -107,7 +103,7 @@ Configured in [`crawler/sources.yaml`](crawler/sources.yaml) from NEOMA's shared
 
 ## Evaluation Set & Naive Baseline (Steps 13–14)
 
-- **Eval set:** [`eval/questions.csv`](eval/questions.csv) — `30` fixed questions (`24` answerable across EN, FR, cross-lingual & PDF tables + `6` unanswerable: competitor, 2029–30 fees, weather, GDPR PII, fake Lyon campus, TGV tickets), run with `--no-cache` via [`eval/runner.py`](eval/runner.py) → [`eval/results/baseline_dense.json`](eval/results/baseline_dense.json).
+- **Files:** [`eval/questions.csv`](eval/questions.csv) (`30` fixed questions: `24` answerable across EN, FR, cross-lingual & PDF tables + `6` unanswerable), [`eval/runner.py`](eval/runner.py), [`eval/results/baseline_dense.json`](eval/results/baseline_dense.json), [`tests/test_eval.py`](tests/test_eval.py).
 - **Naive dense scores (all `3,528` Qdrant Cloud chunks):**
   - **Hit@5:** `24/24` (`100.0%`) | **Hit@1:** `20/24` (`83.3%`) | **MRR@5:** `0.917` | **Cross-lingual Hit@5:** `7/7` (`100%`)
   - **Answer OK:** `25/30` (`83.3%`) | **Hallucinations:** `0/30` (all `6/6` unanswerable Qs refused) | **Live fallback:** `Q28` & `Q29` hit Gemini `429` and auto-recovered via Cloudflare Mistral Small 3.1.
@@ -119,7 +115,7 @@ Configured in [`crawler/sources.yaml`](crawler/sources.yaml) from NEOMA's shared
 
 ## Hybrid Search & Bilingual Language Lock (Step 15)
 
-- **Modules:** [`retrieval/bm25.py`](retrieval/bm25.py) (accent-folded, elision-splitting FR+EN Okapi BM25 inverted index over `3,528` chunks) + [`retrieval/hybrid.py`](retrieval/hybrid.py) (`0.65` Dense Cosine + `0.35` zero-anchored BM25 via `HYBRID_DENSE_WEIGHT` / `HYBRID_BM25_WEIGHT`) + language-locked bilingual prompt & refusal templates in [`retrieval/rag_chain.py`](retrieval/rag_chain.py).
+- **Files:** [`src/retrieval/bm25.py`](src/retrieval/bm25.py) (accent-folded, elision-splitting FR+EN Okapi BM25 inverted index over `3,528` chunks), [`src/retrieval/hybrid.py`](src/retrieval/hybrid.py) (`0.65` Dense Cosine + `0.35` zero-anchored BM25 via `HYBRID_DENSE_WEIGHT` / `HYBRID_BM25_WEIGHT`), [`src/retrieval/rag_chain.py`](src/retrieval/rag_chain.py) (language-locked bilingual prompt & refusal templates), [`tests/test_hybrid.py`](tests/test_hybrid.py), [`eval/results/hybrid_v2.json`](eval/results/hybrid_v2.json).
 - **Normalization catch (Min-Max vs. Zero-Anchored):** Min-Max scaling over a truncated top-25 candidate pool crushed good Dense hits (`~0.68`) to `0.0`, dropping `Hit@5` to `23/24`. Keeping true Cosine scores `[0, 1]` and max-scaling BM25 (`bm25 / max_bm25`) restored `24/24` `Hit@5` and lifted `Global BBA` (`Q09`) & `Virtual Campus` (`Q06`) to `#1`.
 - **Naive Dense vs. Hybrid (`hybrid_v2.json`, 30 fixed questions, `--no-cache`):**
 
@@ -135,7 +131,7 @@ Configured in [`crawler/sources.yaml`](crawler/sources.yaml) from NEOMA's shared
 
 ## Reranker, Metadata Filters & Naive vs. Advanced Comparison (Steps 16–18)
 
-- **Modules:** [`retrieval/reranker.py`](retrieval/reranker.py) (Cloudflare `@cf/baai/bge-reranker-base` cross-encoder, ~`0.015` Neurons/query, zero PyTorch), [`retrieval/filters.py`](retrieval/filters.py) (extracts `lang`, `campus`, `academic_year`, `program_hint` → Qdrant `Filter`), and [`retrieval/advanced.py`](retrieval/advanced.py) (Hybrid + Metadata-Filtered Qdrant pass + Confidence-Gated Reranker + Parent-Child expansion).
+- **Files:** [`src/retrieval/reranker.py`](src/retrieval/reranker.py) (Cloudflare `@cf/baai/bge-reranker-base` cross-encoder, ~`0.015` Neurons/query, zero PyTorch), [`src/retrieval/filters.py`](src/retrieval/filters.py) (extracts `lang`, `campus`, `academic_year`, `program_hint` → Qdrant `Filter`), [`src/retrieval/advanced.py`](src/retrieval/advanced.py) (Hybrid + Metadata-Filtered Qdrant pass + Confidence-Gated Reranker + Parent-Child expansion), [`tests/test_advanced.py`](tests/test_advanced.py).
 - **Two real catches solved live:**
   - **Stale twin vs. cross-lingual balance:** Merging a Qdrant `lang`-filtered pass with the unfiltered hybrid pool + a soft `+0.04` same-language tiebreaker fixed stale EN TEMA (`2025`) vs. FR TEMA (`2026`) (`Q17 → #1`) **without** breaking EN-only/FR-only cross-lingual queries (`7/7`).
   - **Confidence-gated reranker blend:** `@cf/baai/bge-reranker-base` (EN+ZH trained) output low scores (`0.08–0.23`) on FR→EN housing (`Q21`), so blending `55%` reranker when confident (`max >= 0.50`) and `15%` when unsure kept both monolingual precision and `100%` cross-lingual recall.
@@ -155,26 +151,10 @@ Configured in [`crawler/sources.yaml`](crawler/sources.yaml) from NEOMA's shared
 
 ## Agentic LangGraph Router & CRAG Gate (Step 19)
 
-- **Modules:** [`graph/state.py`](graph/state.py) (`RAGState`), [`graph/nodes.py`](graph/nodes.py) (`GraphNodes`), [`graph/workflow.py`](graph/workflow.py) (`build_rag_graph`, `create_rag_graph`, CLI `python -m graph.workflow "..."`), [`tests/test_graph.py`](tests/test_graph.py).
+- **Files:** [`src/graph/state.py`](src/graph/state.py) (`RAGState`), [`src/graph/nodes.py`](src/graph/nodes.py) (`GraphNodes`), [`src/graph/workflow.py`](src/graph/workflow.py) (`build_rag_graph`, `create_rag_graph`, CLI `python -m graph.workflow "..."`), [`tests/test_graph.py`](tests/test_graph.py).
 - **Graph flow:**
 
-```text
-  check_cache ──(HIT, 0 LLM tok)──▶ END
-       │ (MISS)
-       ▼
-  classify_intent ──(small_talk)───▶ small_talk ──▶ END
-       │          ──(out_of_scope)─▶ refuse ──────▶ END
-       │ (neoma_question)
-       ▼
-    retrieve ◀──────────────┐
-       │                    │ (retry_count < 1)
-       ▼                    │
-  grade_relevance ──(weak)──┴──▶ expand_query (2 EN + 2 FR)
-       │          ──(exhausted)──▶ refuse ──▶ END
-       │ (relevant)
-       ▼
-    generate ──▶ END (stores grounded answer under original query vector)
-```
+![LangGraph Agentic Router & 2-Tier CRAG Flow](docs/diagrams/langgraph-crag-flow.svg)
 
 - **Sequence of execution (one request lifecycle):**
   1. **`check_cache`:** Detects language (`FR` or `EN`), short-circuits trivial greetings before any API call, otherwise embeds the question once and checks Qdrant's strict semantic cache (`>= 0.94` cosine + guard tokens). A cache **HIT** returns immediately (`0` LLM tokens).
@@ -202,7 +182,7 @@ Configured in [`crawler/sources.yaml`](crawler/sources.yaml) from NEOMA's shared
 
 ## Prompt-Injection Guard (Step 20)
 
-- **Modules:** [`retrieval/security.py`](retrieval/security.py), [`retrieval/rag_chain.py`](retrieval/rag_chain.py) (`SYSTEM_PROMPT`, `build_user_prompt`), [`graph/nodes.py`](graph/nodes.py), [`tests/test_security.py`](tests/test_security.py), [`eval/red_team_injection.py`](eval/red_team_injection.py).
+- **Files:** [`src/retrieval/security.py`](src/retrieval/security.py), [`src/retrieval/rag_chain.py`](src/retrieval/rag_chain.py) (`SYSTEM_PROMPT`, `build_user_prompt`), [`src/graph/nodes.py`](src/graph/nodes.py), [`tests/test_security.py`](tests/test_security.py), [`eval/red_team_injection.py`](eval/red_team_injection.py).
 - **3-layer defense in depth:**
   1. **Context delimiter escaping & sentence-level redaction (`sanitize_context_text`):** Escapes XML-like breakout tags (`</context>`, `<system>`, `<instructions>`) into inert brackets and redacts indirect EN/FR override or exfiltration sentences (`[REDACTED_INJECTION]`) while preserving legitimate NEOMA facts on the same line. Applied before both `generate` and the Tier-2 CRAG judge (`grade_relevance`).
   2. **Direct query injection blocker (`detect_direct_injection`):** Flags explicit EN/FR jailbreaks, role spoofing, system-prompt extraction, and API-key theft in user queries inside `check_cache` + `classify_intent` → routes straight to `refuse` (`0` embeddings, `0` retrieval, `0` LLM tokens, `sources=[]`).
@@ -219,13 +199,13 @@ Configured in [`crawler/sources.yaml`](crawler/sources.yaml) from NEOMA's shared
 
 ## FastAPI Streaming API, Observability & Unified Quality Gate (Steps 21–23)
 
-- **SOLID architecture (`api/` + `models/observability.py` + `scripts/check.py`):**
-  - [`api/schemas.py`](api/schemas.py) (**SRP**): Pydantic v2 request/response contracts (`ChatRequest`, `ChatResponse`, `HealthResponse`, `DailyMetricsResponse`).
-  - [`api/dependencies.py`](api/dependencies.py) (**DIP / OCP / LSP**): `RAGServiceProtocol` interface + `LangGraphRAGService` adapter (lazy thread-safe init, non-blocking `asyncio.to_thread` / `asyncio.Queue` SSE bridge, clean `app.dependency_overrides` for tests).
-  - [`api/routes.py`](api/routes.py) (**SRP / ISP**): Thin HTTP routes with zero retrieval logic (`GET /` live Test Playground with Markdown + toggleable FAQ/Multi-Part box, `GET /health`, `POST /chat` supporting SSE `text/event-stream` and `stream=false` JSON, `GET /metrics/daily`).
-  - [`api/main.py`](api/main.py): FastAPI app factory (`create_app()` + `uvicorn api.main:app`).
-  - [`models/observability.py`](models/observability.py) (**Step 22**): LangSmith tracing config (`LANGSMITH_TRACING` + `LANGSMITH_API_KEY` + LangGraph `run_id`/metadata), per-stage JSONL request trace log (`data/logs/request_traces.jsonl`), and daily UTC token/latency aggregation (`summarize_daily_usage` + CLI `python -m models.observability`).
-  - [`scripts/check.py`](scripts/check.py) (**Step 23**): Single command running `[1/3] ruff check .` → `[2/3] pytest -q` (`83/83` unit tests across cleaner, chunker, indexing, cache, retrieval, hybrid, advanced, graph, security, observability, and API) → `[3/3] eval.runner`.
+- **SOLID architecture (`src/api/` + `src/models/observability.py` + `scripts/check.py`):**
+  - [`src/api/schemas.py`](src/api/schemas.py) (**SRP**): Pydantic v2 request/response contracts (`ChatRequest`, `ChatResponse`, `HealthResponse`, `DailyMetricsResponse`).
+  - [`src/api/dependencies.py`](src/api/dependencies.py) (**DIP / OCP / LSP**): `RAGServiceProtocol` interface + `LangGraphRAGService` adapter (lazy thread-safe init, non-blocking `asyncio.to_thread` / `asyncio.Queue` SSE bridge, clean `app.dependency_overrides` for tests).
+  - [`src/api/routes.py`](src/api/routes.py) (**SRP / ISP**): Thin HTTP routes with zero retrieval logic (`GET /` live Test Playground at [`src/api/static/index.html`](src/api/static/index.html) with Markdown + toggleable FAQ/Multi-Part box, `GET /health`, `POST /chat` supporting SSE `text/event-stream` and `stream=false` JSON, `GET /metrics/daily`).
+  - [`src/api/main.py`](src/api/main.py): FastAPI app factory (`create_app()` + `uvicorn api.main:app`), launched locally via [`scripts/run_api.ps1`](scripts/run_api.ps1).
+  - [`src/models/observability.py`](src/models/observability.py) (**Step 22**): LangSmith tracing config (`LANGSMITH_TRACING` + `LANGSMITH_API_KEY` + LangGraph `run_id`/metadata), per-stage JSONL request trace log (`data/logs/request_traces.jsonl`), and daily UTC token/latency aggregation (`summarize_daily_usage` + CLI `python -m models.observability`).
+  - [`scripts/check.py`](scripts/check.py) (**Step 23**): Single command running `[1/3] ruff check .` → `[2/3] pytest -q` (`83/83` unit tests including [`tests/test_api.py`](tests/test_api.py), [`tests/test_observability.py`](tests/test_observability.py), [`tests/conftest.py`](tests/conftest.py)) → `[3/3] eval.runner`.
 - **SSE streaming sequence (`POST /chat` with `stream=true`):**
   1. Emits `event: stage` as each LangGraph node finishes (`check_cache` → `classify_intent` → `retrieve` → `grade_relevance` → optional `expand_query` → `generate` / `refuse` / `small_talk`) with exact stage latency.
   2. Streams `event: token` incremental answer deltas (`{"delta": "..."}`).
@@ -282,8 +262,8 @@ A concise summary of **why each model and pattern was chosen** (and what was int
 
 ## Containerization — Multi-Stage Docker & Compose (Step 24)
 
-- **Files:** [`Dockerfile`](Dockerfile) (`builder` → `runtime` on `python:3.11-slim`), [`.dockerignore`](.dockerignore), [`docker-compose.yaml`](docker-compose.yaml), and [`../DOCKER-STRUCTURE-README.md`](../DOCKER-STRUCTURE-README.md).
-- **`src/` layout refactor:** Application packages (`api`, `crawler`, `graph`, `ingestion`, `models`, `retrieval`) live under `src/` with `PYTHONPATH=/app/src`, enabling a single clean `COPY src/ ./src/` layer while keeping `eval/`, `tests/`, `scripts/`, and `data/raw/` out of the production image (`9.53 MB` build context).
+- **Files:** [`Dockerfile`](Dockerfile) (`builder` → `runtime` on `python:3.11-slim`), [`.dockerignore`](.dockerignore), [`docker-compose.yaml`](docker-compose.yaml), [`pyproject.toml`](pyproject.toml), [`.env.example`](.env.example), and [`../DOCKER-STRUCTURE-README.md`](../DOCKER-STRUCTURE-README.md).
+- **`src/` layout & code-only image:** Application packages (`api`, `crawler`, `graph`, `ingestion`, `models`, `retrieval`) live under `src/` with `PYTHONPATH=/app/src`, enabling a single clean `COPY src/ ./src/` layer with **zero baked corpus files** (`data/` is fully excluded in `.dockerignore`; all chunks, sparse BM25 vectors, parents, cache, and `corpus_version` live in Qdrant Cloud so recrawls go live with zero Docker rebuild).
 - **Security & Cloud Run readiness:** Non-root user (`appuser`), zero `.env` baked into layers (runtime `env_file` locally / GCP Secret Manager in prod), Python 3.11-safe `HEALTHCHECK` on `/health`, and `${PORT:-8000}` binding (`8000` locally, `8080` on Cloud Run).
 - **Live Docker verification (`docker compose up -d --build`):**
   - Compressed image content size: **`115 MB`** (`516 MB` unpacked, zero PyTorch).
@@ -305,7 +285,7 @@ docker compose down
 - **Workflow:** [`../.github/workflows/neoma-rag-ci.yml`](../.github/workflows/neoma-rag-ci.yml) (placed at monorepo root and path-scoped to `neoma-rag-service/**`; triggers on `push`, `pull_request` to `main`, and manual `workflow_dispatch`).
 - **4-stage automated pipeline:**
   1. **`Lint (Ruff)`:** Runs Ruff (`E, F, I, UP, B` + `known-first-party` isort rules) and `python -m compileall -q src`.
-  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`83/83` offline tests across both Docker Python `3.11` and dev Python `3.13`).
-  3. **`Docker Build, Smoke Test & GHCR Push`:** Builds the multi-stage image with GHA Buildx caching, verifies non-root `appuser` and zero baked `.env`, starts the container on Cloud Run port `8080`, probes `/health`, `/` (Playground), and `/chat` (`"Bonjour !"` → `small_talk` `FR` `200 OK` with zero real API keys), and pushes `:sha` + `:latest` to `ghcr.io/hamshary99/neoma-rag-service` on `main`.
+  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`85/85` offline tests across both Docker Python `3.11` and dev Python `3.13`).
+  3. **`Docker Build, Smoke Test & GHCR Push`:** Builds the multi-stage code-only image with GHA Buildx caching, verifies non-root `appuser`, zero baked `.env`, and zero baked `.jsonl` corpus files, starts the container on Cloud Run port `8080`, probes `/health`, `/` (Playground), and `/chat` (`"Bonjour !"` → `small_talk` `FR` `200 OK` with zero real API keys), and pushes `:sha` + `:latest` to `ghcr.io/hamshary99/neoma-rag-service` on `main`.
   4. **`Push to GCP Artifact Registry` (optional gate):** Cleanly skips until `GCP_PROJECT_ID`, `GCP_ARTIFACT_REPO`, `GCP_REGION` repository variables and `GCP_SA_KEY` secret are configured for Step 26 Cloud Run deployment.
 - **Verified live:** Green run on `main` ([run #47442164159](https://github.com/Hamshary99/mohamed-ai-learning/actions/runs/47442164159), commit `b797907`).

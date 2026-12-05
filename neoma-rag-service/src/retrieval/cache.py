@@ -97,6 +97,39 @@ def compute_corpus_version(chunks_path: Path = Path("data/clean/chunks.jsonl")) 
     return digest.hexdigest()[:16]
 
 
+class LiveCorpusVersion:
+    """TTL-cached live corpus_version reader backed by Qdrant (auto-invalidates cache on sync)."""
+
+    def __init__(
+        self,
+        client: QdrantClient,
+        parents_collection: str = "neoma_parents",
+        *,
+        ttl_seconds: float = 60.0,
+        fallback: str = "v1",
+    ) -> None:
+        self.client = client
+        self.parents_collection = parents_collection
+        self.ttl_seconds = ttl_seconds
+        self.fallback = fallback
+        self._cached_version: str | None = None
+        self._fetched_at: float = 0.0
+
+    def __call__(self, *, now: float | None = None) -> str:
+        """Return live corpus_version from Qdrant, refreshing at most once per ttl_seconds."""
+        from ingestion.indexer import read_corpus_version
+
+        ts = now if now is not None else time.monotonic()
+        if self._cached_version is not None and (ts - self._fetched_at) < self.ttl_seconds:
+            return self._cached_version
+        live = read_corpus_version(self.client, self.parents_collection)
+        if live:
+            self._cached_version = live
+            self._fetched_at = ts
+            return live
+        return self._cached_version or self.fallback
+
+
 def _cache_point_id(query_text: str, lang: str | None, corpus_version: str) -> str:
     """Derive a deterministic UUIDv5 point ID for a cached query entry."""
     key = f"{corpus_version}|{lang or ''}|{query_text.strip().lower()}"

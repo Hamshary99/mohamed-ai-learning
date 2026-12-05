@@ -1,21 +1,27 @@
-"""retrieval/bm25.py - Step 15 French + English accent-folded BM25 lexical index.
+"""retrieval/bm25.py - FR/EN accent-folded BM25 lexical search (in-memory & Qdrant sparse).
 
-Wiring (Express analogy: an in-memory inverted search index built once at startup):
-  Input:  data/clean/chunks.jsonl (3,528 child chunks)
-  Action: accent-fold, split French elisions (l'aide -> aide), drop FR+EN stopwords,
-          build term -> [(doc_idx, tf)] inverted index, score queries with Okapi BM25
-  Output: top-N (bm25_score, chunk_record) lexical matches in ~5 ms (zero PyTorch/network)
+Wiring:
+  - Tokenizer: accent-fold, split French elisions (l'aide -> aide), drop FR+EN stopwords, light-stem
+  - Sparse encoder: deterministic 32-bit term hashing + Okapi BM25 TF weights (zero PyTorch)
+  - QdrantBM25Searcher: live sparse BM25 search inside Qdrant Cloud (Modifier.IDF)
+  - BM25Index: offline in-memory Okapi BM25 fallback used by unit tests & local benchmarks
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
+
+from qdrant_client import QdrantClient, models
+
+DEFAULT_BM25_AVGDL = 135.0
+SPARSE_VECTOR_NAME = "bm25"
 
 # Combined French + English stopwords so rare domain terms (Global BBA, CROUS, TEMA) dominate IDF.
 BILINGUAL_STOPWORDS = frozenset(
@@ -63,8 +69,88 @@ def tokenize_bilingual(text: str) -> list[str]:
     return tokens
 
 
+def term_to_sparse_index(term: str) -> int:
+    """Map a normalized token to a deterministic unsigned 32-bit Qdrant sparse index."""
+    digest = hashlib.blake2b(term.encode("utf-8"), digest_size=4).digest()
+    return int.from_bytes(digest, "big")
+
+
+def encode_bm25_document(
+    text: str,
+    *,
+    avgdl: float = DEFAULT_BM25_AVGDL,
+    k1: float = 1.5,
+    b: float = 0.75,
+) -> tuple[list[int], list[float]]:
+    """Encode one chunk into a Qdrant sparse vector with Okapi BM25 TF weights (IDF in Qdrant)."""
+    toks = tokenize_bilingual(text)
+    if not toks:
+        return [], []
+    dl = len(toks)
+    safe_avgdl = max(avgdl, 1.0)
+    weights_by_idx: dict[int, float] = defaultdict(float)
+    for term, tf in Counter(toks).items():
+        denom = tf + k1 * (1.0 - b + b * (dl / safe_avgdl))
+        tf_weight = (tf * (k1 + 1.0)) / denom
+        weights_by_idx[term_to_sparse_index(term)] += tf_weight
+    sorted_pairs = sorted(weights_by_idx.items(), key=lambda pair: pair[0])
+    indices = [idx for idx, _ in sorted_pairs]
+    values = [val for _, val in sorted_pairs]
+    return indices, values
+
+
+def encode_bm25_query(query: str) -> tuple[list[int], list[float]]:
+    """Encode a user query into a sparse term-count vector for Qdrant BM25 IDF scoring."""
+    toks = tokenize_bilingual(query)
+    if not toks:
+        return [], []
+    weights_by_idx: dict[int, float] = defaultdict(float)
+    for term, count in Counter(toks).items():
+        weights_by_idx[term_to_sparse_index(term)] += float(count)
+    sorted_pairs = sorted(weights_by_idx.items(), key=lambda pair: pair[0])
+    indices = [idx for idx, _ in sorted_pairs]
+    values = [val for _, val in sorted_pairs]
+    return indices, values
+
+
+class BM25Searcher(Protocol):
+    """Strategy contract for lexical BM25 retrieval (live Qdrant sparse or offline in-memory)."""
+
+    def search(self, query: str, limit: int = 25) -> list[tuple[float, dict[str, Any]]]:
+        """Return top-N (bm25_score, chunk_payload) lexical matches for a query."""
+        ...
+
+
+class QdrantBM25Searcher:
+    """Live Qdrant-backed sparse BM25 searcher (zero local JSONL files, zero PyTorch)."""
+
+    def __init__(
+        self,
+        client: QdrantClient,
+        collection_name: str = "neoma_knowledge_base",
+        sparse_vector_name: str = SPARSE_VECTOR_NAME,
+    ) -> None:
+        self.client = client
+        self.collection_name = collection_name
+        self.sparse_vector_name = sparse_vector_name
+
+    def search(self, query: str, limit: int = 25) -> list[tuple[float, dict[str, Any]]]:
+        """Encode query tokens as a sparse vector and score with live Qdrant IDF."""
+        indices, values = encode_bm25_query(query)
+        if not indices:
+            return []
+        response = self.client.query_points(
+            collection_name=self.collection_name,
+            query=models.SparseVector(indices=indices, values=values),
+            using=self.sparse_vector_name,
+            limit=limit,
+            with_payload=True,
+        )
+        return [(float(pt.score), dict(pt.payload or {})) for pt in response.points]
+
+
 class BM25Index:
-    """Fast inverted-index Okapi BM25 scorer (k1=1.5, b=0.75) over child chunks."""
+    """Fast in-memory inverted-index Okapi BM25 scorer (k1=1.5, b=0.75) for offline tests."""
 
     def __init__(
         self,

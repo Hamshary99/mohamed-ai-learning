@@ -3,13 +3,11 @@
 .env.*
 !.env.example
 
-# Scraped & processed data (keep raw & logs out of git; track compact clean JSONLs for Docker/CI)
+# Scraped & processed data (all runtime corpus data lives in Qdrant Cloud, never git/Docker)
 data/raw/*
 !data/raw/.gitkeep
 data/clean/*
 !data/clean/.gitkeep
-!data/clean/chunks.jsonl
-!data/clean/parents.jsonl
 data/logs/
 
 # Python

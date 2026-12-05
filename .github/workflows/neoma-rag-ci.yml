@@ -76,7 +76,7 @@ jobs:
             "beautifulsoup4>=4.12.0" "lxml>=5.2.0" "pymupdf>=1.24.0" "trafilatura>=1.12.0" \
             "pytest>=8.2.0" "pytest-asyncio>=0.23.0" "ruff>=0.6.0"
 
-      - name: Run unified offline quality gate (ruff + 83 unit tests)
+      - name: Run unified offline quality gate (ruff + 85 unit tests)
         working-directory: ${{ env.SERVICE_DIR }}
         env:
           LANGSMITH_TRACING: "false"
@@ -118,12 +118,12 @@ jobs:
           cache-from: type=gha,scope=neoma-rag
           cache-to: type=gha,mode=max,scope=neoma-rag
 
-      - name: Verify non-root user & zero baked secrets
+      - name: Verify non-root user, zero baked secrets & zero baked corpus data
         run: |
           WHO=$(docker run --rm --entrypoint whoami "${{ env.LOCAL_IMAGE }}")
           echo "Container user: ${WHO}"
           test "${WHO}" = "appuser"
-          docker run --rm --entrypoint sh "${{ env.LOCAL_IMAGE }}" -c "test ! -f /app/.env"
+          docker run --rm --entrypoint sh "${{ env.LOCAL_IMAGE }}" -c "test ! -f /app/.env && test ! -f /app/data/clean/chunks.jsonl && test ! -f /app/data/clean/parents.jsonl"
 
       - name: Smoke-test live container on Cloud Run port (8080)
         run: |

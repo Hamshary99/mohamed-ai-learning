@@ -1,15 +1,15 @@
-"""retrieval/hybrid.py - Step 15 Hybrid Retriever (0.65 Dense Qdrant + 0.35 FR/EN BM25).
+"""retrieval/hybrid.py - Step 15 Hybrid Retriever (0.65 Dense Qdrant + 0.35 Sparse BM25).
 
-Wiring (Express analogy: two search services run over the same chunks, fused into one list):
+Wiring:
   Input:  user query (str) or pre-computed query_vector + top_k (default 5)
   Step 1: Embed query once -> 1024d unit vector (reused if passed from RAGChain cache check)
-  Step 2: Run BOTH search branches:
-          - Dense branch: Qdrant Cosine top-25 child chunks (semantic + cross-lingual recall)
-          - BM25 branch:  FR/EN accent-folded BM25 top-25 child chunks (exact acronyms & terms)
+  Step 2: Run BOTH search branches against Qdrant Cloud (or offline test doubles):
+          - Dense branch: Qdrant named 'dense' Cosine top-25 child chunks
+          - BM25 branch:  Qdrant named 'bm25' sparse IDF top-25 child chunks
   Step 3: Keep true Dense Cosine scores in [0, 1] and max-scale BM25 (`bm25 / max_bm25`)
           so good Dense hits are never crushed to 0.0, then fuse with env weights:
           `score = HYBRID_DENSE_WEIGHT * dense_cosine + HYBRID_BM25_WEIGHT * norm_bm25`
-  Step 4: Deduplicate fused children by parent_id, expand from parents.jsonl, format [Source i]
+  Step 4: Deduplicate fused children by parent_id, batch-expand from QdrantParentStore, format
   Output: RetrievalTrace (or list[RetrievedChunk] via Retriever Strategy protocol)
 """
 
@@ -24,11 +24,15 @@ from typing import Any
 from dotenv import load_dotenv
 from qdrant_client import QdrantClient
 
-from ingestion.indexer import create_qdrant_client
+from ingestion.indexer import (
+    DEFAULT_PARENTS_COLLECTION,
+    DENSE_VECTOR_NAME,
+    create_qdrant_client,
+)
 from models.embeddings import EmbeddingClient, create_embedding_client
 from retrieval.base import RetrievalTrace, RetrievedChunk
-from retrieval.bm25 import BM25Index
-from retrieval.dense import ParentStore, format_context
+from retrieval.bm25 import BM25Index, BM25Searcher, QdrantBM25Searcher
+from retrieval.dense import ParentLookup, ParentStore, QdrantParentStore, format_context
 
 
 def _max_scale(scores: dict[str, float]) -> dict[str, float]:
@@ -46,12 +50,19 @@ def _max_scale(scores: dict[str, float]) -> dict[str, float]:
 def _chunk_from_payload(
     payload: dict[str, Any],
     score: float,
-    parent_store: ParentStore,
+    parent_store: ParentLookup | None = None,
+    *,
+    parent_text_override: str | None = None,
 ) -> RetrievedChunk:
-    """Build a parent-expanded RetrievedChunk from either a Qdrant payload or chunks.jsonl row."""
+    """Build a parent-expanded RetrievedChunk from a Qdrant payload or JSONL chunk row."""
     parent_id = str(payload.get("parent_id", ""))
     child_text = str(payload.get("text", ""))
-    parent_text = parent_store.get(parent_id) if parent_id else None
+    if parent_text_override is not None:
+        parent_text: str | None = parent_text_override
+    elif parent_store is not None and parent_id:
+        parent_text = parent_store.get(parent_id)
+    else:
+        parent_text = None
     url = str(payload.get("url") or payload.get("doc_url") or "")
     return RetrievedChunk(
         chunk_id=str(payload.get("chunk_id", "")),
@@ -76,14 +87,14 @@ class HybridRetriever:
         self,
         client: QdrantClient,
         embedder: EmbeddingClient,
-        bm25_index: BM25Index,
-        parent_store: ParentStore,
+        bm25_index: BM25Searcher,
+        parent_store: ParentLookup,
         collection_name: str = "neoma_knowledge_base",
         dense_weight: float = 0.65,
         bm25_weight: float = 0.35,
         candidate_k: int = 25,
     ) -> None:
-        """Bind Qdrant client, embedder, BM25 index, ParentStore, and validated fusion weights."""
+        """Bind Qdrant client, embedder, BM25 searcher, ParentLookup, and fusion weights."""
         if dense_weight < 0 or bm25_weight < 0 or (dense_weight + bm25_weight) <= 0:
             raise ValueError("Hybrid weights must be non-negative and sum to > 0.")
         total = dense_weight + bm25_weight
@@ -107,7 +118,7 @@ class HybridRetriever:
         embed_ms: float,
         top_k: int = 5,
     ) -> RetrievalTrace:
-        """Run Dense + BM25 search, fuse with 0.65/0.35 weights, and expand to full parents."""
+        """Run Dense + BM25 search, fuse with 0.65/0.35 weights, and batch-expand parents."""
         t_search = time.perf_counter()
         limit = max(self.candidate_k, top_k * 4)
 
@@ -115,11 +126,12 @@ class HybridRetriever:
         dense_points = self.client.query_points(
             collection_name=self.collection_name,
             query=query_vector,
+            using=DENSE_VECTOR_NAME,
             limit=limit,
             with_payload=True,
         ).points
 
-        # Branch B (Sparse BM25): exact-term & acronym candidates from FR/EN BM25 index.
+        # Branch B (Sparse BM25): exact-term & acronym candidates from Qdrant (or offline BM25).
         bm25_hits = self.bm25_index.search(query, limit=limit)
         search_ms = (time.perf_counter() - t_search) * 1000.0
 
@@ -153,18 +165,29 @@ class HybridRetriever:
             fused_candidates.append((fused_score, cid))
         fused_candidates.sort(key=lambda pair: pair[0], reverse=True)
 
-        # Deduplicate fused children by parent_id and expand each to its full parent Markdown.
+        # Deduplicate fused children by parent_id, then batch-fetch all full parents in 1 call.
         seen_parents: set[str] = set()
-        expanded: list[RetrievedChunk] = []
+        selected: list[tuple[dict[str, Any], float, str]] = []
         for score, cid in fused_candidates:
             payload = payloads_by_id[cid]
-            dedup_key = str(payload.get("parent_id") or cid)
+            parent_id = str(payload.get("parent_id", ""))
+            dedup_key = parent_id or cid
             if dedup_key in seen_parents:
                 continue
             seen_parents.add(dedup_key)
-            expanded.append(_chunk_from_payload(payload, score, self.parent_store))
-            if len(expanded) >= top_k:
+            selected.append((payload, score, parent_id))
+            if len(selected) >= top_k:
                 break
+
+        parent_texts = self.parent_store.get_many([pid for _, _, pid in selected if pid])
+        expanded = [
+            _chunk_from_payload(
+                payload,
+                score,
+                parent_text_override=parent_texts.get(parent_id) if parent_id else None,
+            )
+            for payload, score, parent_id in selected
+        ]
 
         expand_ms = (time.perf_counter() - t_expand) * 1000.0
         formatted_context, unique_urls = format_context(expanded)
@@ -196,25 +219,37 @@ class HybridRetriever:
 
 
 def create_hybrid_retriever(
-    chunks_path: Path = Path("data/clean/chunks.jsonl"),
-    parents_path: Path = Path("data/clean/parents.jsonl"),
+    chunks_path: Path | None = None,
+    parents_path: Path | None = None,
     collection_name: str | None = None,
+    parents_collection: str | None = None,
 ) -> HybridRetriever:
-    """Factory wiring QdrantClient, Embedder, FR/EN BM25Index, ParentStore & weights from .env."""
+    """Factory wiring QdrantClient, Embedder, QdrantBM25Searcher & QdrantParentStore from .env."""
     load_dotenv()
     client = create_qdrant_client()
     embedder = create_embedding_client()
-    bm25_index = BM25Index.from_jsonl(chunks_path)
-    parent_store = ParentStore.from_jsonl(parents_path)
     resolved_collection = (
         collection_name or os.getenv("QDRANT_COLLECTION", "neoma_knowledge_base")
     ).strip()
+    resolved_parents = (
+        parents_collection or os.getenv("QDRANT_PARENTS_COLLECTION", DEFAULT_PARENTS_COLLECTION)
+    ).strip()
+    bm25_searcher: BM25Searcher = (
+        BM25Index.from_jsonl(chunks_path)
+        if chunks_path is not None
+        else QdrantBM25Searcher(client=client, collection_name=resolved_collection)
+    )
+    parent_store: ParentLookup = (
+        ParentStore.from_jsonl(parents_path)
+        if parents_path is not None
+        else QdrantParentStore(client=client, collection_name=resolved_parents)
+    )
     dense_w = float(os.getenv("HYBRID_DENSE_WEIGHT", "0.65"))
     bm25_w = float(os.getenv("HYBRID_BM25_WEIGHT", "0.35"))
     return HybridRetriever(
         client=client,
         embedder=embedder,
-        bm25_index=bm25_index,
+        bm25_index=bm25_searcher,
         parent_store=parent_store,
         collection_name=resolved_collection,
         dense_weight=dense_w,

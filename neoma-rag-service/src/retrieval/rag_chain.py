@@ -13,16 +13,24 @@ Wiring (Express analogy: one controller chaining Cache -> Retriever -> Prompt ->
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from ingestion.indexer import DEFAULT_PARENTS_COLLECTION
 from models.chat import ChatModel, create_chat_with_fallbacks
 from retrieval.advanced import create_advanced_retriever
 from retrieval.base import RetrievalTrace
-from retrieval.cache import SemanticQueryCache, compute_corpus_version, create_semantic_cache
+from retrieval.cache import (
+    LiveCorpusVersion,
+    SemanticQueryCache,
+    compute_corpus_version,
+    create_semantic_cache,
+)
 from retrieval.dense import create_dense_retriever
 from retrieval.hybrid import create_hybrid_retriever
 from retrieval.security import sanitize_context_text
@@ -159,13 +167,17 @@ class RAGChain:
         retriever: VectorCapableRetriever,
         chat_model: ChatModel,
         cache: SemanticQueryCache | None = None,
-        corpus_version: str = "v1",
+        corpus_version: str | Callable[[], str] = "v1",
     ) -> None:
         """Wire retriever Strategy, fallback-capable chat model, and optional strict cache."""
         self.retriever = retriever
         self.chat_model = chat_model
         self.cache = cache
         self.corpus_version = corpus_version
+
+    def _current_corpus_version(self) -> str:
+        """Resolve static or live TTL-cached corpus_version for cache lookup/storage."""
+        return self.corpus_version() if callable(self.corpus_version) else self.corpus_version
 
     def ask(
         self,
@@ -189,7 +201,7 @@ class RAGChain:
                 question,
                 query_vector,
                 lang=target_lang,
-                corpus_version=self.corpus_version,
+                corpus_version=self._current_corpus_version(),
             )
             if cached is not None:
                 return RAGAnswer(
@@ -221,7 +233,7 @@ class RAGChain:
                 answer=chat_resp.text,
                 sources=trace.unique_urls,
                 lang=target_lang,
-                corpus_version=self.corpus_version,
+                corpus_version=self._current_corpus_version(),
             )
 
         return RAGAnswer(
@@ -242,12 +254,12 @@ class RAGChain:
 def create_rag_chain(
     *,
     retriever_mode: str = "advanced",
-    parents_path: Path = Path("data/clean/parents.jsonl"),
-    chunks_path: Path = Path("data/clean/chunks.jsonl"),
+    parents_path: Path | None = None,
+    chunks_path: Path | None = None,
     enable_cache: bool | None = None,
     skip_roles: tuple[str, ...] = (),
 ) -> RAGChain:
-    """Factory wiring Dense, Hybrid, or Advanced Retriever, FallbackChat, and Cache from .env."""
+    """Factory wiring All-in-Qdrant Dense/Hybrid/Advanced Retriever, FallbackChat & Cache."""
     mode = retriever_mode.strip().lower()
     if mode == "advanced":
         retriever = create_advanced_retriever(chunks_path=chunks_path, parents_path=parents_path)
@@ -266,7 +278,12 @@ def create_rag_chain(
         dimensions=retriever.embedder.dimensions,
         enabled=enable_cache,
     )
-    corpus_version = compute_corpus_version(chunks_path)
+    parents_collection = os.getenv("QDRANT_PARENTS_COLLECTION", DEFAULT_PARENTS_COLLECTION).strip()
+    corpus_version: str | Callable[[], str] = (
+        compute_corpus_version(chunks_path)
+        if chunks_path is not None
+        else LiveCorpusVersion(client=retriever.client, parents_collection=parents_collection)
+    )
     return RAGChain(
         retriever=retriever,
         chat_model=chat_model,

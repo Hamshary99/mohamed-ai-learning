@@ -18,12 +18,11 @@ __pycache__/
 tests/
 eval/
 scripts/
+docs/
 *.md
 
-# Large raw/log artifacts not needed to serve /chat
-# (Keep data/clean/chunks.jsonl and data/clean/parents.jsonl for BM25 + ParentStore)
-data/raw/
-data/logs/
+# All local data artifacts excluded (code-only image; live corpus lives in Qdrant Cloud)
+data/
 *.pptx
 *.xlsx
 *.pdf

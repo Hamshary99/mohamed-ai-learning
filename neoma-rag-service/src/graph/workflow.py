@@ -21,6 +21,8 @@ Graph Topology:
 from __future__ import annotations
 
 import argparse
+import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,7 @@ from langgraph.graph import END, START, StateGraph
 
 from graph.nodes import GraphNodes
 from graph.state import RAGState
+from ingestion.indexer import DEFAULT_PARENTS_COLLECTION
 from models.chat import ChatModel, create_chat_with_fallbacks
 from models.observability import (
     RequestTraceLogger,
@@ -35,7 +38,12 @@ from models.observability import (
     resolve_trace_log_path,
 )
 from retrieval.advanced import AdvancedRetriever, create_advanced_retriever
-from retrieval.cache import SemanticQueryCache, compute_corpus_version, create_semantic_cache
+from retrieval.cache import (
+    LiveCorpusVersion,
+    SemanticQueryCache,
+    compute_corpus_version,
+    create_semantic_cache,
+)
 
 
 def build_rag_graph(
@@ -44,7 +52,7 @@ def build_rag_graph(
     chat_model: ChatModel,
     router_model: ChatModel | None = None,
     cache: SemanticQueryCache | None = None,
-    corpus_version: str = "v1",
+    corpus_version: str | Callable[[], str] = "v1",
     max_retries: int = 1,
 ) -> Any:
     """Assemble and compile the LangGraph StateGraph with conditional routing and CRAG loop."""
@@ -112,12 +120,12 @@ def build_rag_graph(
 
 def create_rag_graph(
     *,
-    chunks_path: Path = Path("data/clean/chunks.jsonl"),
-    parents_path: Path = Path("data/clean/parents.jsonl"),
+    chunks_path: Path | None = None,
+    parents_path: Path | None = None,
     enable_cache: bool | None = None,
     max_retries: int = 1,
 ) -> Any:
-    """Factory wiring AdvancedRetriever, FallbackChat, FAST_ROUTER, and SemanticCache from .env."""
+    """Factory wiring All-in-Qdrant AdvancedRetriever, FallbackChat, FAST_ROUTER & Cache."""
     retriever = create_advanced_retriever(chunks_path=chunks_path, parents_path=parents_path)
     chat_model = create_chat_with_fallbacks()
     # Dedicated utility chain: FAST_ROUTER first, falling back to FALLBACK_CHAT / PRIMARY_CHAT.
@@ -129,7 +137,12 @@ def create_rag_graph(
         dimensions=retriever.embedder.dimensions,
         enabled=enable_cache,
     )
-    corpus_version = compute_corpus_version(chunks_path)
+    parents_collection = os.getenv("QDRANT_PARENTS_COLLECTION", DEFAULT_PARENTS_COLLECTION).strip()
+    corpus_version: str | Callable[[], str] = (
+        compute_corpus_version(chunks_path)
+        if chunks_path is not None
+        else LiveCorpusVersion(client=retriever.client, parents_collection=parents_collection)
+    )
     return build_rag_graph(
         retriever=retriever,
         chat_model=chat_model,

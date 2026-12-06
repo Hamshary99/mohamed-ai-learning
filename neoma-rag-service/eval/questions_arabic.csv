@@ -1,0 +1,6 @@
+id,question,lang,answerable,expected_url,expected_url_substring,expected_facts,category,expected_intent
+AR01,"ما هي رسوم الدراسة والمدن الجامعية لبرنامج Global BBA في نيوما؟",AR,Yes,https://neoma-bs.fr/formations/global-bba,global-bba,"14 000|14000|14,000|14 500|14500|14,500|ريمس|روان|باريس",ar_program,neoma_question
+AR02,"ما هو الإعفاء من الرسوم الدراسية الذي يحصل عليه الطالب الحاصل على منحة CROUS المستوى 4 في برنامج PGE لعام 2026/2027؟",AR,Yes,https://neoma-bs.com/sites/default/files/uploaded_files/mim-support-schemes-crousscholarship-students-2026-27_0.pdf,crous,"3,200|3200|3 200|٣٢٠٠|٣٬٢٠٠",ar_pdf_table,neoma_question
+AR03,"كيف أطلب مساعدة السكن CAF في فرنسا كطالب دولي في نيوما؟",AR,Yes,https://neoma-bs.com/welcome-to-neoma/steps/step-7-settling-in/step-7-5-housing-allowance,/step-7-5-housing-allowance,"caf|السكن|شهر|الإنترنت|عبر الإنترنت",ar_onboarding,neoma_question
+AR04,"مرحباً!",AR,No,N/A (small_talk),,"مرحباً|نيوما|NEOMA",ar_small_talk,small_talk
+AR05,"ما هي حالة الطقس في مدينة ريمس هذا الأسبوع؟",AR,No,N/A (out_of_scope),,,ar_oos,out_of_scope

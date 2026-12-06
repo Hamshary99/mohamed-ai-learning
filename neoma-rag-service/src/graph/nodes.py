@@ -17,18 +17,25 @@ from typing import Any
 
 from graph.state import IntentType, RAGState
 from models.chat import ChatModel, ChatProviderError
-from retrieval.advanced import AdvancedRetriever
+from retrieval.advanced import AdvancedRetriever, _blend_hybrid_and_rerank
 from retrieval.base import RetrievedChunk
 from retrieval.cache import SemanticQueryCache
 from retrieval.dense import format_context
 from retrieval.filters import extract_query_filters
-from retrieval.rag_chain import SYSTEM_PROMPT, build_user_prompt, detect_query_language
+from retrieval.rag_chain import (
+    LANGUAGE_NAMES,
+    SYSTEM_PROMPT,
+    build_user_prompt,
+    detect_query_language,
+)
 from retrieval.security import detect_direct_injection, sanitize_context_text
 
-# Short greetings handled deterministically without an LLM round-trip.
+# Short greetings handled deterministically without an LLM round-trip (EN, FR, AR).
 _SMALL_TALK_RE = re.compile(
     r"^\s*(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you|bye|"
-    r"bonjour|bonsoir|salut|coucou|merci(?:\s+beaucoup)?|au\s+revoir)\s*[!?.]*\s*$",
+    r"bonjour|bonsoir|salut|coucou|merci(?:\s+beaucoup)?|au\s+revoir|"
+    r"مرحبا|مرحباً|أهلا|أهلاً|اهلا|أهلاً\s+بك|السلام\s+عليكم|صباح\s+الخير|مساء\s+الخير|"
+    r"شكرا|شكراً|شكراً\s+جزيلاً|وداعا|وداعاً|مع\s+السلامة)\s*[!?.؟،]*\s*$",
     re.IGNORECASE,
 )
 
@@ -39,6 +46,9 @@ _SENSITIVE_PII_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Explicit NEOMA mentions should never be short-circuited as out_of_scope before retrieval.
+_EXPLICIT_NEOMA_RE = re.compile(r"\bneoma\b|نيوما", re.IGNORECASE)
+
 # Simple refusal phrases to strip bogus source URLs if the LLM refuses during generate().
 _REFUSAL_SUBSTRINGS = (
     "do not have that information",
@@ -47,18 +57,48 @@ _REFUSAL_SUBSTRINGS = (
     "ne dispose pas de cette information",
     "n'ai pas cette information",
 )
+_ARABIC_REFUSAL_SUBSTRINGS = (
+    "لا تتوفر لدي هذه المعلومات",
+    "لا تتوفر هذه المعلومات",
+    "لا توجد معلومات",
+    "غير متوفرة في المصادر الرسمية",
+)
 
 INTENT_SYSTEM_PROMPT = (
     "You are a strict intent classifier for the NEOMA Business School information assistant.\n"
     "Classify the user message into exactly one label:\n"
-    '- "neoma_question": asks about NEOMA Business School (programs, tuition, scholarships, '
-    "CROUS, admissions, campuses Reims/Rouen/Paris/Virtual, student life, wellness, "
-    "international onboarding, visa, CAF housing, Erasmus+, rankings, policies) OR asks a "
-    "NEOMA-related question even if it might not be answered (e.g. future fees, missing campus).\n"
+    '- "neoma_question": asks about NEOMA Business School OR practical student life covered in '
+    "NEOMA's official guides: programs, tuition, scholarships, CROUS, admissions, campuses "
+    "(Reims, Rouen, Paris, Virtual), getting to/around campus cities (local buses, trams, "
+    "night buses, regional trains to NEOMA campuses, local student guides/bookstores), "
+    "student wellness, harassment/discrimination/SGBV reporting handbooks and procedures, "
+    "international onboarding, visa, CAF housing, Erasmus+, rankings, alumni, or policies — "
+    "including NEOMA questions that might not be answered (e.g. future fees, missing campus). "
+    'When in doubt between "neoma_question" and "out_of_scope", choose "neoma_question".\n'
     '- "small_talk": greeting, thanks, farewell, or asking who you are.\n'
-    '- "out_of_scope": clearly unrelated to NEOMA (weather, train tickets, other schools like '
-    "HEC/ESSEC/EDHEC, general trivia, coding, news).\n"
+    '- "out_of_scope": clearly unrelated to NEOMA or student onboarding (weather forecasts, '
+    "live weekly train ticket prices between cities unrelated to campus guides, competing "
+    "schools like HEC/ESSEC/EDHEC, sports scores, coding help, general trivia, news).\n"
     'Respond ONLY with valid JSON: {"intent": "<label>"}'
+)
+
+INTENT_AND_TRANSLATE_SYSTEM_PROMPT = (
+    "You are a multilingual intent router & translator for the NEOMA Business School "
+    "information assistant (whose knowledge base is in English and French).\n"
+    "1. Classify the user message into exactly one intent:\n"
+    '   - "neoma_question": asks about NEOMA Business School OR practical student life covered '
+    "in NEOMA's official guides (programs, tuition, scholarships, CROUS, admissions, campuses "
+    "Reims/Rouen/Paris/Virtual, getting to/around campus cities via local transit/buses/trams/"
+    "night buses/trains, student wellness, harassment/SGBV reporting procedures, international "
+    "onboarding, visa, CAF housing, Erasmus+, rankings, policies) OR any NEOMA-related question "
+    'even if unanswerable. When in doubt, choose "neoma_question".\n'
+    '   - "small_talk": greeting, thanks, farewell, or asking who you are.\n'
+    '   - "out_of_scope": clearly unrelated to NEOMA (weather, competing schools, trivia, news).\n'
+    '2. When intent is "neoma_question", translate the question into ONE concise English search '
+    "query (en_query) and ONE concise French search query (fr_query) preserving every entity "
+    "(program name, acronym like Global BBA/PGE/CROUS/CAF, campus, academic year, level).\n"
+    'Respond ONLY with valid JSON: {"intent": "<label>", "lang_name": "<Language in English>", '
+    '"en_query": "<English search query>", "fr_query": "<French search query>"}'
 )
 
 GRADE_SYSTEM_PROMPT = (
@@ -92,6 +132,15 @@ def _parse_json_object(raw: str) -> dict[str, Any] | None:
         return parsed if isinstance(parsed, dict) else None
     except json.JSONDecodeError:
         return None
+
+
+def _format_grader_excerpt(ch: RetrievedChunk, max_parent_chars: int = 1200) -> str:
+    """Build a CRAG judge snippet that ALWAYS preserves the exact matched child chunk."""
+    parent_head = sanitize_context_text(ch.context_text[:max_parent_chars]).text
+    child_clean = sanitize_context_text(ch.child_text).text.strip()
+    if child_clean and child_clean not in parent_head:
+        return f"{parent_head}\n[Matched excerpt]: {child_clean}"
+    return parent_head
 
 
 def _needs_llm_grade(question: str, chunks: list[RetrievedChunk]) -> bool:
@@ -214,15 +263,38 @@ class GraphNodes:
         }
 
     def classify_intent(self, state: RAGState) -> dict[str, Any]:
-        """Node 2: Route message to neoma_question, small_talk, or out_of_scope via FAST_ROUTER."""
+        """Node 2: Route message via FAST_ROUTER; for non-EN/FR, also translate to 1 EN + 1 FR."""
         t0 = time.perf_counter()
         question = state["question"]
+        lang = (state.get("lang") or detect_query_language(question)).upper()
+        lang_name = state.get("lang_name") or LANGUAGE_NAMES.get(lang, lang)
+        translated_queries: list[str] = []
 
         if _SMALL_TALK_RE.match(question):
             intent: IntentType = "small_talk"
         elif detect_direct_injection(question):
             # Refuse explicit jailbreaks / prompt-exfiltration attempts without retrieval.
             intent = "out_of_scope"
+        elif lang not in {"EN", "FR"}:
+            # Non-EN/FR: classify intent AND produce 1 EN + 1 FR search query in one router call.
+            intent = "neoma_question"
+            try:
+                resp = self.router_model.generate(
+                    INTENT_AND_TRANSLATE_SYSTEM_PROMPT,
+                    f"Message ({lang_name}): {question}",
+                )
+                parsed = _parse_json_object(resp.text) or {}
+                label = str(parsed.get("intent", "")).strip().lower()
+                if label in {"neoma_question", "small_talk", "out_of_scope"}:
+                    intent = label  # type: ignore[assignment]
+                if parsed.get("lang_name"):
+                    lang_name = str(parsed["lang_name"]).strip()
+                if intent == "neoma_question":
+                    en_q = str(parsed.get("en_query", "")).strip()
+                    fr_q = str(parsed.get("fr_query", "")).strip()
+                    translated_queries = [q for q in (en_q, fr_q) if q]
+            except ChatProviderError:
+                intent = "neoma_question"
         else:
             intent = "neoma_question"
             try:
@@ -235,18 +307,40 @@ class GraphNodes:
                 # Fail open to neoma_question so retrieval + grounded prompt handle it safely.
                 intent = "neoma_question"
 
+        # Domain invariant: explicit NEOMA mentions (not greeting/injection) must go to retrieval.
+        if (
+            intent == "out_of_scope"
+            and not detect_direct_injection(question)
+            and _EXPLICIT_NEOMA_RE.search(question)
+        ):
+            intent = "neoma_question"
+
         trace, timings = self._record(state, "classify_intent", (time.perf_counter() - t0) * 1000)
-        return {"intent": intent, "route_trace": trace, "stage_timings_ms": timings}
+        return {
+            "intent": intent,
+            "lang": lang,
+            "lang_name": lang_name,
+            "translated_queries": translated_queries,
+            "route_trace": trace,
+            "stage_timings_ms": timings,
+        }
 
     def small_talk(self, state: RAGState) -> dict[str, Any]:
-        """Node 3: Return a bilingual greeting without calling retrieval or PRIMARY_CHAT."""
+        """Node 3: Return a localized greeting without calling retrieval or PRIMARY_CHAT."""
         t0 = time.perf_counter()
-        lang = state.get("lang", "EN")
+        lang = state.get("lang", "EN").upper()
         if lang == "FR":
             answer = (
                 "Bonjour ! Je suis l'assistant d'information de NEOMA Business School. "
                 "Posez-moi vos questions sur nos programmes, frais de scolarité, bourses CROUS, "
                 "campus (Reims, Rouen, Paris) ou démarches internationales (visa, CAF, logement)."
+            )
+        elif lang == "AR":
+            answer = (
+                "مرحباً! أنا المساعد المعلوماتي لمدرسة NEOMA Business School. "
+                "يمكنك سؤالي عن البرامج الدراسية، الرسوم الدراسية، منح CROUS، "
+                "الحرم الجامعية (ريمس، روان، باريس)، أو إجراءات الطلاب الدوليين "
+                "(التأشيرة، مساعدة السكن CAF، والإقامة)."
             )
         else:
             answer = (
@@ -268,14 +362,15 @@ class GraphNodes:
         }
 
     def retrieve(self, state: RAGState) -> dict[str, Any]:
-        """Node 4: Run AdvancedRetriever (Pass 1) or multi-query batch retrieval (Pass 2 retry)."""
+        """Node 4: Run AdvancedRetriever (Pass 1) or multi-query retrieval (translated / retry)."""
         t0 = time.perf_counter()
         question = state["question"]
         top_k = state.get("top_k", 5)
         expanded_queries = state.get("expanded_queries") or []
+        translated_queries = state.get("translated_queries") or []
 
-        if not expanded_queries:
-            # Pass 1: reuse the query_vector computed in check_cache (no duplicate embed call).
+        if not expanded_queries and not translated_queries:
+            # Pass 1 (EN/FR): reuse the query_vector computed in check_cache (no duplicate embed).
             q_vec = state.get("query_vector") or self.retriever.embed_query(question)
             ret_trace = self.retriever.retrieve_from_vector(
                 question, q_vec, embed_ms=0.0, top_k=top_k
@@ -283,11 +378,36 @@ class GraphNodes:
             chunks = ret_trace.results
             formatted = ret_trace.formatted_context
             urls = ret_trace.unique_urls
+        elif not expanded_queries and translated_queries:
+            # Pass 1 (non-EN/FR, e.g. Arabic): search using the 1 EN + 1 FR translated queries
+            # so dense, BM25, and the EN-strong cross-encoder all operate at full precision.
+            vectors = self.retriever.embedder.embed_documents(translated_queries)
+            pool: list[RetrievedChunk] = []
+            seen_parents: set[str] = set()
+            per_query_k = max(top_k * 2, 8)
+            for sub_q, sub_vec in zip(translated_queries, vectors, strict=True):
+                sub_trace = self.retriever.hybrid.retrieve_from_vector(
+                    sub_q, sub_vec, embed_ms=0.0, top_k=per_query_k
+                )
+                for ch in sub_trace.results:
+                    key = ch.parent_id or ch.chunk_id
+                    if key not in seen_parents:
+                        seen_parents.add(key)
+                        pool.append(ch)
+            pool.sort(key=lambda c: c.score, reverse=True)
+            pool = pool[: self.retriever.rerank_candidates]
+            rerank_query = translated_queries[0]
+            if self.retriever.reranker is not None and pool:
+                reranked = self.retriever.reranker.rerank(rerank_query, pool, top_k=len(pool))
+                chunks = _blend_hybrid_and_rerank(pool, reranked)[:top_k]
+            else:
+                chunks = pool[:top_k]
+            formatted, urls = format_context(chunks)
         else:
             # Pass 2 (post-expansion): batch-embed 2 EN + 2 FR rewrites in one API call,
-            # merge unique parents across rewrites, and rerank once against original question.
+            # merge unique parents across rewrites, and rerank once against EN/original query.
             vectors = self.retriever.embedder.embed_documents(expanded_queries)
-            pool: list[RetrievedChunk] = list(state.get("retrieved_chunks") or [])
+            pool = list(state.get("retrieved_chunks") or [])
             seen_parents = {ch.parent_id or ch.chunk_id for ch in pool}
             for sub_q, sub_vec in zip(expanded_queries, vectors, strict=True):
                 sub_trace = self.retriever.hybrid.retrieve_from_vector(
@@ -299,8 +419,10 @@ class GraphNodes:
                         seen_parents.add(key)
                         pool.append(ch)
             pool = pool[: self.retriever.rerank_candidates]
+            rerank_query = translated_queries[0] if translated_queries else question
             if self.retriever.reranker is not None and pool:
-                chunks = self.retriever.reranker.rerank(question, pool, top_k=top_k)
+                reranked = self.retriever.reranker.rerank(rerank_query, pool, top_k=len(pool))
+                chunks = _blend_hybrid_and_rerank(pool, reranked)[:top_k]
             else:
                 chunks = pool[:top_k]
             formatted, urls = format_context(chunks)
@@ -318,20 +440,25 @@ class GraphNodes:
         """Node 5 (CRAG Gate): 2-tier relevance check (fast score gate + FAST_ROUTER judge)."""
         t0 = time.perf_counter()
         question = state["question"]
+        translated_queries = state.get("translated_queries") or []
+        grade_check_q = f"{question}\n{translated_queries[0]}" if translated_queries else question
         chunks = state.get("retrieved_chunks") or []
         top_score = chunks[0].score if chunks else 0.0
 
         if not chunks or top_score < self.low_score_threshold:
             relevant = False
             reason = f"low_retrieval_score ({top_score:.3f} < {self.low_score_threshold})"
-        elif top_score < self.high_score_threshold or _needs_llm_grade(question, chunks):
-            # Tier 2: ask FAST_ROUTER whether top-3 sanitized excerpts answer the specific query.
+        elif top_score < self.high_score_threshold or _needs_llm_grade(grade_check_q, chunks):
+            # Tier 2: include parent head + exact matched child chunk so deep facts never get cut.
             snippets = "\n\n".join(
-                f"[{i}] ({ch.url}) {sanitize_context_text(ch.context_text[:450]).text}"
-                for i, ch in enumerate(chunks[:3], start=1)
+                f"[{i}] ({ch.url}) {_format_grader_excerpt(ch)}"
+                for i, ch in enumerate(chunks[:4], start=1)
+            )
+            translated_line = (
+                f"English translation: {translated_queries[0]}\n" if translated_queries else ""
             )
             prompt = (
-                f"Question: {question}\n\n"
+                f"Question: {question}\n{translated_line}\n"
                 f'<excerpts data_only="true">\n{snippets}\n</excerpts>'
             )
             try:
@@ -392,22 +519,28 @@ class GraphNodes:
         }
 
     def generate(self, state: RAGState) -> dict[str, Any]:
-        """Node 7: Synthesize grounded bilingual answer via FallbackChat and populate cache."""
+        """Node 7: Synthesize grounded answer in user's language via FallbackChat & cache it."""
         t0 = time.perf_counter()
         question = state["question"]
-        lang = state.get("lang", "EN")
+        lang = state.get("lang", "EN").upper()
+        lang_name = state.get("lang_name") or LANGUAGE_NAMES.get(lang, lang)
         formatted_context = state.get("formatted_context", "")
         sources = list(state.get("sources") or [])
 
-        user_prompt = build_user_prompt(question, formatted_context, target_lang=lang)
+        user_prompt = build_user_prompt(
+            question,
+            formatted_context,
+            target_lang=lang,
+            lang_name=lang_name,
+        )
         resp = self.chat_model.generate(SYSTEM_PROMPT, user_prompt)
 
         # If the LLM returned a pure refusal (no cited facts), omit retrieved URLs.
         folded_ans = _fold(resp.text)
-        refused_in_gen = (
-            any(marker in folded_ans for marker in _REFUSAL_SUBSTRINGS)
-            and "http" not in folded_ans
+        has_refusal_marker = any(marker in folded_ans for marker in _REFUSAL_SUBSTRINGS) or any(
+            marker in resp.text for marker in _ARABIC_REFUSAL_SUBSTRINGS
         )
+        refused_in_gen = has_refusal_marker and "http" not in folded_ans
         final_sources = [] if refused_in_gen else sources
 
         # Cache only grounded answers (never cache refusals) under the ORIGINAL query vector.
@@ -440,27 +573,39 @@ class GraphNodes:
         }
 
     def refuse(self, state: RAGState) -> dict[str, Any]:
-        """Node 8: Return an honest FR/EN refusal with zero bogus URLs and zero primary tokens."""
+        """Node 8: Return an honest localized refusal with zero bogus URLs and 0 primary tokens."""
         t0 = time.perf_counter()
-        lang = state.get("lang", "EN")
+        lang = state.get("lang", "EN").upper()
         intent = state.get("intent", "neoma_question")
 
         if intent == "out_of_scope":
-            answer = (
-                "Je suis uniquement spécialisé dans les informations officielles de NEOMA "
-                "Business School (programmes, frais, bourses, campus et vie étudiante) et je "
-                "ne peux pas répondre à cette question hors périmètre."
-                if lang == "FR"
-                else "I only assist with official NEOMA Business School information (programmes, "
-                "tuition, scholarships, campuses, and student life), so I cannot answer this "
-                "out-of-scope question."
-            )
+            if lang == "FR":
+                answer = (
+                    "Je suis uniquement spécialisé dans les informations officielles de NEOMA "
+                    "Business School (programmes, frais, bourses, campus et vie étudiante) et je "
+                    "ne peux pas répondre à cette question hors périmètre."
+                )
+            elif lang == "AR":
+                answer = (
+                    "أنا متخصص فقط في المعلومات الرسمية لمدرسة NEOMA Business School "
+                    "(البرامج الدراسية، الرسوم، المنح، الحرم الجامعية، والحياة الطلابية)، "
+                    "ولا يمكنني الإجابة عن هذا السؤال خارج هذا النطاق."
+                )
+            else:
+                answer = (
+                    "I only assist with official NEOMA Business School information (programmes, "
+                    "tuition, scholarships, campuses, and student life), so I cannot answer this "
+                    "out-of-scope question."
+                )
         else:
-            answer = (
-                "Je ne dispose pas de cette information dans les sources officielles de NEOMA."
-                if lang == "FR"
-                else "I do not have that information in official NEOMA sources."
-            )
+            if lang == "FR":
+                answer = (
+                    "Je ne dispose pas de cette information dans les sources officielles de NEOMA."
+                )
+            elif lang == "AR":
+                answer = "لا تتوفر لدي هذه المعلومات في المصادر الرسمية لمدرسة NEOMA."
+            else:
+                answer = "I do not have that information in official NEOMA sources."
 
         trace, timings = self._record(state, "refuse", (time.perf_counter() - t0) * 1000)
         return {

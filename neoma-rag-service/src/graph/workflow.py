@@ -128,9 +128,10 @@ def create_rag_graph(
     """Factory wiring All-in-Qdrant AdvancedRetriever, FallbackChat, FAST_ROUTER & Cache."""
     retriever = create_advanced_retriever(chunks_path=chunks_path, parents_path=parents_path)
     chat_model = create_chat_with_fallbacks()
-    # Dedicated utility chain: FAST_ROUTER first, falling back to FALLBACK_CHAT / PRIMARY_CHAT.
+    # Dedicated utility chain: Cloudflare Mistral first (fast, reliable, independent of Gemini),
+    # falling back to FAST_ROUTER (OpenRouter free) and PRIMARY_CHAT (Gemini) only if needed.
     router_model = create_chat_with_fallbacks(
-        roles=("FAST_ROUTER", "FALLBACK_CHAT", "PRIMARY_CHAT")
+        roles=("FALLBACK_CHAT", "FAST_ROUTER", "PRIMARY_CHAT")
     )
     cache = create_semantic_cache(
         client=retriever.client,
@@ -181,6 +182,11 @@ def format_graph_result(question: str, result: dict[str, Any]) -> str:
             else "Tier 2 (LLM judge)"
         )
         lines.append(f"CRAG:     relevant={result.get('relevant')} | {tier} | {reason}")
+
+    if result.get("translated_queries"):
+        lines.append("Translated Queries (1 EN + 1 FR):")
+        for idx, tq in enumerate(result["translated_queries"], start=1):
+            lines.append(f"  {idx}. {tq}")
 
     if result.get("expanded_queries"):
         lines.append("Expanded Queries (2 EN + 2 FR):")

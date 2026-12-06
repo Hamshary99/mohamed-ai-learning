@@ -73,10 +73,28 @@ class CachedAnswer:
     created_at: float
 
 
+def _normalize_unicode_digits(text: str) -> str:
+    """Convert non-ASCII decimal digits (e.g. Arabic-Indic '٢٠٢٦', '٤') into ASCII digits."""
+    out: list[str] = []
+    for ch in text:
+        if ch.isdigit() and not ch.isascii():
+            try:
+                out.append(str(unicodedata.digit(ch)))
+                continue
+            except ValueError:
+                pass
+        out.append(ch)
+    return "".join(out)
+
+
 def extract_guard_tokens(text: str) -> frozenset[str]:
     """Extract digits/years and key NEOMA entities so lookalike queries never collide."""
+    normalized_digits = _normalize_unicode_digits(text)
     ascii_text = (
-        unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii").lower()
+        unicodedata.normalize("NFKD", normalized_digits)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .lower()
     )
     words = re.findall(r"[a-z0-9]+", ascii_text)
     guards: set[str] = set()

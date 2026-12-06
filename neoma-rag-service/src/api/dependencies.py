@@ -69,6 +69,7 @@ def _state_to_response(
         cache_hit=bool(state.get("cache_hit", False)),
         relevant=state.get("relevant"),
         grade_reason=state.get("grade_reason"),
+        translated_queries=list(state.get("translated_queries") or []),
         expanded_queries=list(state.get("expanded_queries") or []),
         route_trace=list(state.get("route_trace") or []),
         stage_timings_ms=timings,

@@ -17,7 +17,9 @@ import time
 import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
+from graph.workflow import create_rag_graph
 from retrieval.rag_chain import RAGChain, create_rag_chain
 
 # Phrases indicating the LLM honestly refused an unanswerable / out-of-scope question.
@@ -52,6 +54,15 @@ REFUSAL_MARKERS = (
     "n'est pas indique",
     "hors du perimetre",
 )
+ARABIC_REFUSAL_MARKERS = (
+    "لا تتوفر لدي هذه المعلومات",
+    "لا تتوفر هذه المعلومات",
+    "لا توجد معلومات",
+    "خارج هذا النطاق",
+    "خارج نطاق",
+    "لا يمكنني الإجابة",
+    "غير متوفرة",
+)
 
 FRENCH_FUNCTION_WORDS = {
     "le", "la", "les", "des", "du", "un", "une", "est", "sont", "pour", "dans",
@@ -75,10 +86,11 @@ class EvalQuestion:
     expected_url_substring: str
     expected_facts: tuple[str, ...]
     category: str
+    expected_intent: str = "neoma_question"
 
     @property
     def is_cross_lingual(self) -> bool:
-        return self.category.startswith("xling_")
+        return self.category.startswith(("xling_", "ar_"))
 
 
 @dataclass(frozen=True)
@@ -103,6 +115,8 @@ class EvalItemResult:
     tokens: int
     total_ms: float
     answer_preview: str
+    intent: str = "neoma_question"
+    translated_queries: list[str] | None = None
 
 
 def _fold(text: str) -> str:
@@ -127,6 +141,7 @@ def load_questions(csv_path: Path = Path("eval/questions.csv")) -> list[EvalQues
                     expected_url_substring=row["expected_url_substring"].strip().lower(),
                     expected_facts=facts,
                     category=row["category"].strip(),
+                    expected_intent=(row.get("expected_intent") or "neoma_question").strip(),
                 )
             )
     return questions
@@ -135,30 +150,55 @@ def load_questions(csv_path: Path = Path("eval/questions.csv")) -> list[EvalQues
 def is_refusal(answer: str) -> bool:
     """Return True if the answer clearly states the sources lack the requested information."""
     folded = _fold(answer)
-    return any(marker in folded for marker in REFUSAL_MARKERS)
+    if any(marker in folded for marker in REFUSAL_MARKERS):
+        return True
+    return any(marker in answer for marker in ARABIC_REFUSAL_MARKERS)
 
 
 def matches_expected_language(answer: str, expected_lang: str) -> bool:
-    """Lightweight function-word check ensuring EN queries get EN replies and FR gets FR."""
-    # Ignore the trailing Sources: URL block when counting language function words.
-    body = re.split(r"(?im)^\s*sources?\s*:", answer, maxsplit=1)[0]
+    """Verify reply matches expected language (EN, FR, or AR script detection)."""
+    # Ignore the trailing Sources: URL block when counting language function words/script.
+    body = re.split(r"(?im)^\s*(?:sources?|المصادر)\s*:", answer, maxsplit=1)[0]
+    code = expected_lang.upper()
+    if code == "AR":
+        arabic_chars = re.findall(r"[\u0600-\u06FF]", body)
+        return len(arabic_chars) >= 8
     words = re.findall(r"[a-z]+", _fold(body))
     fr_hits = sum(1 for w in words if w in FRENCH_FUNCTION_WORDS)
     en_hits = sum(1 for w in words if w in ENGLISH_FUNCTION_WORDS)
-    if expected_lang == "FR":
+    if code == "FR":
         return fr_hits >= en_hits
     return en_hits >= fr_hits
 
 
-def score_item(q: EvalQuestion, answer: str, retrieved_urls: list[str]) -> tuple[
-    int | None, bool | None, bool, bool, bool, str
-]:
-    """Evaluate retrieval rank, refusal, language alignment, faithfulness, and failure cause."""
+def score_item(
+    q: EvalQuestion,
+    answer: str,
+    retrieved_urls: list[str],
+    *,
+    actual_intent: str | None = None,
+) -> tuple[int | None, bool | None, bool, bool, bool, str]:
+    """Evaluate retrieval rank, routing intent, refusal, language lock, and failure cause."""
     refused = is_refusal(answer)
     language_ok = matches_expected_language(answer, q.lang)
 
+    if q.expected_intent == "small_talk":
+        if actual_intent is not None and actual_intent != "small_talk":
+            return None, None, False, language_ok, refused, "Wrong intent"
+        if not language_ok:
+            return None, None, False, language_ok, refused, "Language mismatch"
+        if retrieved_urls:
+            return None, None, False, language_ok, refused, "Unexpected sources"
+        return None, None, True, language_ok, refused, ""
+
     if not q.answerable:
-        # Unanswerable questions pass when the model refuses honestly in the user's language.
+        # Unanswerable / OOS questions pass when refused honestly in the user's language.
+        if (
+            q.expected_intent == "out_of_scope"
+            and actual_intent is not None
+            and actual_intent != "out_of_scope"
+        ):
+            return None, None, False, language_ok, refused, "Wrong intent"
         if not refused:
             return None, None, False, language_ok, refused, "Hallucination"
         if not language_ok:
@@ -177,7 +217,10 @@ def score_item(q: EvalQuestion, answer: str, retrieved_urls: list[str]) -> tuple
 
     folded_ans = _fold(answer)
     has_fact = (
-        any(_fold(fact) in folded_ans for fact in q.expected_facts)
+        any(
+            (_fold(fact) in folded_ans if _fold(fact) else fact in answer)
+            for fact in q.expected_facts
+        )
         if q.expected_facts
         else True
     )
@@ -198,7 +241,7 @@ def summarize_results(name: str, items: list[EvalItemResult]) -> dict[str, objec
     """Aggregate Hit@1, Hit@5, MRR@5, Cross-lingual Hit@5, Refusal rate, and Answer OK rate."""
     ans_items = [it for it in items if it.answerable]
     unans_items = [it for it in items if not it.answerable]
-    xling_items = [it for it in ans_items if it.category.startswith("xling_")]
+    xling_items = [it for it in ans_items if it.category.startswith(("xling_", "ar_"))]
 
     hit1 = sum(1 for it in ans_items if it.retrieval_rank == 1)
     hit5 = sum(1 for it in ans_items if it.retrieved_ok)
@@ -291,10 +334,79 @@ def run_evaluation(
     return report
 
 
+def run_graph_evaluation(
+    questions: list[EvalQuestion],
+    graph: Any,
+    *,
+    run_name: str = "arabic_multilang_v1",
+    top_k: int = 5,
+    delay_seconds: float = 0.0,
+    out_dir: Path = Path("eval/results"),
+) -> dict[str, object]:
+    """Execute evaluation cases through the full LangGraph router (supports AR/small_talk/OOS)."""
+    results: list[EvalItemResult] = []
+
+    for idx, q in enumerate(questions, start=1):
+        t0 = time.perf_counter()
+        state = graph.invoke({"question": q.question, "top_k": top_k, "use_cache": False})
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        answer = str(state.get("answer", ""))
+        sources = list(state.get("sources") or [])
+        actual_intent = str(state.get("intent", "neoma_question"))
+        rank, ret_ok, ans_ok, lang_ok, refused, cause = score_item(
+            q, answer, sources, actual_intent=actual_intent
+        )
+        item = EvalItemResult(
+            id=q.id,
+            question=q.question,
+            lang=q.lang,
+            answerable=q.answerable,
+            category=q.category,
+            expected_url=q.expected_url,
+            retrieved_urls=sources,
+            retrieval_rank=rank,
+            retrieved_ok=ret_ok,
+            answer_ok=ans_ok,
+            language_ok=lang_ok,
+            refused=refused,
+            failure_cause=cause,
+            provider=str(state.get("provider", "unknown")),
+            model=str(state.get("model", "unknown")),
+            tokens=int(state.get("prompt_tokens", 0)) + int(state.get("completion_tokens", 0)),
+            total_ms=total_ms,
+            answer_preview=answer[:240].replace("\n", " "),
+            intent=actual_intent,
+            translated_queries=list(state.get("translated_queries") or []),
+        )
+        results.append(item)
+        status = "OK" if ans_ok else f"FAIL({cause})"
+        print(
+            f"  [{idx:02d}/{len(questions)}] {q.id} ({q.category:15s}) | "
+            f"intent={actual_intent:14s} | rank={str(rank):4s} | "
+            f"{status:18s} | {item.provider} | {total_ms:.0f}ms",
+            flush=True,
+        )
+        if item.translated_queries:
+            print(f"      1 EN + 1 FR -> {item.translated_queries}", flush=True)
+        if delay_seconds > 0 and idx < len(questions):
+            time.sleep(delay_seconds)
+
+    summary = summarize_results(run_name, results)
+    report = {"summary": summary, "items": [asdict(it) for it in results]}
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{run_name}.json"
+    out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"\nSummary ({run_name}):", json.dumps(summary, indent=2), flush=True)
+    print(f"Saved report -> {out_path}", flush=True)
+    return report
+
+
 def main() -> None:
-    """CLI entrypoint for running Steps 14–18 evaluations."""
+    """CLI entrypoint for running Steps 14–18 & multilingual LangGraph evaluations."""
     parser = argparse.ArgumentParser(description="Run fixed NEOMA RAG evaluation set.")
     parser.add_argument("--questions", type=Path, default=Path("eval/questions.csv"))
+    parser.add_argument("--mode", choices=("chain", "graph"), default="chain")
     parser.add_argument("--retriever", choices=("dense", "hybrid", "advanced"), default="dense")
     parser.add_argument("--name", type=str, default="baseline_dense")
     parser.add_argument("--top-k", type=int, default=5)
@@ -305,8 +417,16 @@ def main() -> None:
     questions = load_questions(args.questions)
     if args.limit > 0:
         questions = questions[: args.limit]
-    chain = create_rag_chain(retriever_mode=args.retriever, enable_cache=False)
-    run_evaluation(questions, chain, run_name=args.name, top_k=args.top_k, delay_seconds=args.delay)
+    if args.mode == "graph":
+        graph = create_rag_graph(enable_cache=False)
+        run_graph_evaluation(
+            questions, graph, run_name=args.name, top_k=args.top_k, delay_seconds=args.delay
+        )
+    else:
+        chain = create_rag_chain(retriever_mode=args.retriever, enable_cache=False)
+        run_evaluation(
+            questions, chain, run_name=args.name, top_k=args.top_k, delay_seconds=args.delay
+        )
 
 
 if __name__ == "__main__":

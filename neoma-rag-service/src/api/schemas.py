@@ -8,7 +8,12 @@ from pydantic import BaseModel, Field
 class ChatRequest(BaseModel):
     """Incoming payload for POST /chat."""
 
-    question: str = Field(..., min_length=1, max_length=2000, description="User query (FR or EN).")
+    question: str = Field(
+        ...,
+        min_length=1,
+        max_length=2000,
+        description="User query (FR, EN, AR, or other languages).",
+    )
     top_k: int = Field(default=5, ge=1, le=10, description="Max retrieved parent sections.")
     use_cache: bool = Field(default=True, description="Enable strict Qdrant semantic cache.")
     stream: bool = Field(
@@ -29,6 +34,7 @@ class ChatResponse(BaseModel):
     cache_hit: bool
     relevant: bool | None = None
     grade_reason: str | None = None
+    translated_queries: list[str] = Field(default_factory=list)
     expanded_queries: list[str] = Field(default_factory=list)
     route_trace: list[str] = Field(default_factory=list)
     stage_timings_ms: dict[str, float] = Field(default_factory=dict)

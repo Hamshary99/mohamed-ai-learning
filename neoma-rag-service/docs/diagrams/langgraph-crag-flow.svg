@@ -5,7 +5,7 @@
   <!-- User Query Entry Bubble -->
   <rect x="18" y="24" width="112" height="40" rx="20" fill="#162645" />
   <text x="74" y="42" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">User Query</text>
-  <text x="74" y="55" text-anchor="middle" fill="#cbd5e1" font-size="8.5">FR or EN</text>
+  <text x="74" y="55" text-anchor="middle" fill="#cbd5e1" font-size="8.2">FR · EN · AR / Other</text>
 
   <!-- Arrow User -> check_cache -->
   <line x1="130" y1="44" x2="158" y2="44" stroke="#162645" stroke-width="2" />
@@ -36,9 +36,9 @@
 
   <!-- [2] classify_intent -->
   <rect x="166" y="106" width="184" height="50" rx="10" fill="#162645" />
-  <text x="258" y="125" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">2. classify_intent</text>
-  <text x="258" y="139" text-anchor="middle" fill="#cbd5e1" font-size="8.3">FAST_ROUTER → Mistral fallback</text>
-  <text x="258" y="150" text-anchor="middle" fill="#94a3b8" font-size="7.8">+ Direct-injection blocker</text>
+  <text x="258" y="124" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">2. classify_intent</text>
+  <text x="258" y="138" text-anchor="middle" fill="#cbd5e1" font-size="8.1">FAST_ROUTER + 1 EN / 1 FR translate</text>
+  <text x="258" y="150" text-anchor="middle" fill="#94a3b8" font-size="7.7">(for non-EN/FR) + Injection blocker</text>
 
   <!-- Branch: small_talk -->
   <path d="M 350 121 L 434 121 L 434 105 L 550 105" fill="none" stroke="#64748b" stroke-width="1.8" />

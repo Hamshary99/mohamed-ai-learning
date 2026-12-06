@@ -77,3 +77,38 @@ def test_score_item_flags_wrong_chunk_hallucination_and_language_mismatch() -> N
         score_item(unans_q, "I do not have that information in official NEOMA sources.", [])[2]
         is True
     )
+
+
+def test_arabic_questions_csv_and_multilang_scoring() -> None:
+    """Arabic eval CSV must have 5 cases (3 relevant, 1 small_talk, 1 out_of_scope)."""
+    ar_questions = load_questions(Path("eval/questions_arabic.csv"))
+    assert len(ar_questions) == 5
+    assert all(q.lang == "AR" for q in ar_questions)
+    assert sum(1 for q in ar_questions if q.answerable) == 3
+    assert sum(1 for q in ar_questions if q.expected_intent == "small_talk") == 1
+    assert sum(1 for q in ar_questions if q.expected_intent == "out_of_scope") == 1
+
+    assert matches_expected_language("مرحباً! أنا المساعد المعلوماتي لمدرسة NEOMA.", "AR")
+    assert not matches_expected_language("Hello! I am the NEOMA assistant.", "AR")
+    assert is_refusal("لا تتوفر لدي هذه المعلومات في المصادر الرسمية لمدرسة NEOMA.")
+
+    st_q = next(q for q in ar_questions if q.expected_intent == "small_talk")
+    assert (
+        score_item(
+            st_q,
+            "مرحباً! أنا المساعد المعلوماتي لمدرسة NEOMA Business School.",
+            [],
+            actual_intent="small_talk",
+        )[2]
+        is True
+    )
+    oos_q = next(q for q in ar_questions if q.expected_intent == "out_of_scope")
+    assert (
+        score_item(
+            oos_q,
+            "أنا متخصص فقط في المعلومات الرسمية لمدرسة NEOMA، ولا يمكنني الإجابة خارج هذا النطاق.",
+            [],
+            actual_intent="out_of_scope",
+        )[2]
+        is True
+    )

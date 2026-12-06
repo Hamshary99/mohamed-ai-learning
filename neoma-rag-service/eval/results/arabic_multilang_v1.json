@@ -1,0 +1,150 @@
+{
+  "summary": {
+    "run_name": "arabic_multilang_v1",
+    "total_questions": 5,
+    "answerable_count": 3,
+    "unanswerable_count": 2,
+    "retrieval_hit_at_1": "2/3 (66.7%)",
+    "retrieval_hit_at_5": "3/3 (100.0%)",
+    "retrieval_mrr_at_5": 0.833,
+    "xling_hit_at_5": "3/3",
+    "unanswerable_refusal_rate": "2/2 (100.0%)",
+    "answer_ok_rate": "5/5 (100.0%)",
+    "avg_latency_ms": 12184.0,
+    "total_tokens": 9191,
+    "failure_causes": {}
+  },
+  "items": [
+    {
+      "id": "AR01",
+      "question": "ما هي رسوم الدراسة والمدن الجامعية لبرنامج Global BBA في نيوما؟",
+      "lang": "AR",
+      "answerable": true,
+      "category": "ar_program",
+      "expected_url": "https://neoma-bs.fr/formations/global-bba",
+      "retrieved_urls": [
+        "https://neoma-bs.fr/etudiants/accompagnement/financement-des-etudes",
+        "https://neoma-bs.com/programmes/global-bba",
+        "https://neoma-bs.com/programmes/msc-business-analytics"
+      ],
+      "retrieval_rank": 2,
+      "retrieved_ok": true,
+      "answer_ok": true,
+      "language_ok": true,
+      "refused": false,
+      "failure_cause": "",
+      "provider": "gemini",
+      "model": "gemini-flash-lite-latest",
+      "tokens": 3213,
+      "total_ms": 17499.9,
+      "answer_preview": "### رسوم الدراسة والمدن الجامعية لبرنامج Global BBA  * **رسوم الدراسة:** تبلغ تكلفة برنامج Global BBA سنوياً 14,500 يورو، وتتضمن:   * رسوم التدريس (Tuition fees): 14,000 يورو سنوياً.   * الرسوم الإدارية (Administrative fees): 500 يورو سنويا",
+      "intent": "neoma_question",
+      "translated_queries": [
+        "tuition fees and campuses for Global BBA at NEOMA Business School",
+        "frais de scolarité et campus pour le programme Global BBA à NEOMA Business School"
+      ]
+    },
+    {
+      "id": "AR02",
+      "question": "ما هو الإعفاء من الرسوم الدراسية الذي يحصل عليه الطالب الحاصل على منحة CROUS المستوى 4 في برنامج PGE لعام 2026/2027؟",
+      "lang": "AR",
+      "answerable": true,
+      "category": "ar_pdf_table",
+      "expected_url": "https://neoma-bs.com/sites/default/files/uploaded_files/mim-support-schemes-crousscholarship-students-2026-27_0.pdf",
+      "retrieved_urls": [
+        "https://neoma-bs.com/sites/default/files/uploaded_files/mim-support-schemes-crousscholarship-students-2026-27_0.pdf",
+        "https://neoma-bs.fr/sites/default/files/uploaded_files/pge-dispositifs-boursiers-crous-2026_0.pdf"
+      ],
+      "retrieval_rank": 1,
+      "retrieved_ok": true,
+      "answer_ok": true,
+      "language_ok": true,
+      "refused": false,
+      "failure_cause": "",
+      "provider": "gemini",
+      "model": "gemini-flash-lite-latest",
+      "tokens": 2401,
+      "total_ms": 17915.4,
+      "answer_preview": "### الإعفاء من الرسوم الدراسية لمنحة CROUS المستوى 4 (برنامج PGE 2026/2027)  يحصل الطلاب الحاصلون على منحة CROUS (المستوى 4) في برنامج غراند إيكول (PGE) للعام الدراسي 2026/2027 على الخيارات التالية وفقاً لطريقة القبول:  * **السنة الأولى (PG",
+      "intent": "neoma_question",
+      "translated_queries": [
+        "CROUS level 4 scholarship tuition waiver PGE 2026/2027",
+        "exonération de frais d'inscription bourse CROUS niveau 4 PGE 2026/2027"
+      ]
+    },
+    {
+      "id": "AR03",
+      "question": "كيف أطلب مساعدة السكن CAF في فرنسا كطالب دولي في نيوما؟",
+      "lang": "AR",
+      "answerable": true,
+      "category": "ar_onboarding",
+      "expected_url": "https://neoma-bs.com/welcome-to-neoma/steps/step-7-settling-in/step-7-5-housing-allowance",
+      "retrieved_urls": [
+        "https://neoma-bs.com/welcome-to-neoma/steps/step-7-settling-in/step-7-5-housing-allowance",
+        "https://neoma-bs.com/welcome-to-neoma/steps/step-3-housing",
+        "https://neoma-bs.com/welcome-to-neoma/steps/step-7-settling-in/step-7-3-visa-validation",
+        "https://neoma-bs.com/welcome-to-neoma/steps/step-6-arrival"
+      ],
+      "retrieval_rank": 1,
+      "retrieved_ok": true,
+      "answer_ok": true,
+      "language_ok": true,
+      "refused": false,
+      "failure_cause": "",
+      "provider": "gemini",
+      "model": "gemini-flash-lite-latest",
+      "tokens": 3577,
+      "total_ms": 11533.8,
+      "answer_preview": "### طلب مساعدة السكن CAF  * **التوقيت:** يجب التقديم قريباً جداً بعد الانتقال إلى السكن الجديد، وتحديداً قبل نهاية الشهر الأول في سكنك الجديد، وإلا فلن تتلقى الإعانة عن ذلك الشهر الأول. * **شروط الأهلية للطلاب الدوليين (اعتباراً من 1 يوليو ",
+      "intent": "neoma_question",
+      "translated_queries": [
+        "NEOMA Business School international student how to apply for CAF housing aid in France",
+        "NEOMA Business School étudiant international comment demander l'aide au logement CAF en France"
+      ]
+    },
+    {
+      "id": "AR04",
+      "question": "مرحباً!",
+      "lang": "AR",
+      "answerable": false,
+      "category": "ar_small_talk",
+      "expected_url": "N/A (small_talk)",
+      "retrieved_urls": [],
+      "retrieval_rank": null,
+      "retrieved_ok": null,
+      "answer_ok": true,
+      "language_ok": true,
+      "refused": false,
+      "failure_cause": "",
+      "provider": "router-template",
+      "model": "small_talk",
+      "tokens": 0,
+      "total_ms": 4.9,
+      "answer_preview": "مرحباً! أنا المساعد المعلوماتي لمدرسة NEOMA Business School. يمكنك سؤالي عن البرامج الدراسية، الرسوم الدراسية، منح CROUS، الحرم الجامعية (ريمس، روان، باريس)، أو إجراءات الطلاب الدوليين (التأشيرة، مساعدة السكن CAF، والإقامة).",
+      "intent": "small_talk",
+      "translated_queries": []
+    },
+    {
+      "id": "AR05",
+      "question": "ما هي حالة الطقس في مدينة ريمس هذا الأسبوع؟",
+      "lang": "AR",
+      "answerable": false,
+      "category": "ar_oos",
+      "expected_url": "N/A (out_of_scope)",
+      "retrieved_urls": [],
+      "retrieval_rank": null,
+      "retrieved_ok": null,
+      "answer_ok": true,
+      "language_ok": true,
+      "refused": true,
+      "failure_cause": "",
+      "provider": "crag-gate",
+      "model": "out_of_scope",
+      "tokens": 0,
+      "total_ms": 13966.2,
+      "answer_preview": "أنا متخصص فقط في المعلومات الرسمية لمدرسة NEOMA Business School (البرامج الدراسية، الرسوم، المنح، الحرم الجامعية، والحياة الطلابية)، ولا يمكنني الإجابة عن هذا السؤال خارج هذا النطاق.",
+      "intent": "out_of_scope",
+      "translated_queries": []
+    }
+  ]
+}

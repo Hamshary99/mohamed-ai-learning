@@ -157,15 +157,68 @@ Configured in [`src/crawler/sources.yaml`](src/crawler/sources.yaml) from NEOMA'
 ![LangGraph Agentic Router & 2-Tier CRAG Flow](docs/diagrams/langgraph-crag-flow.svg)
 
 - **Sequence of execution (one request lifecycle):**
-  1. **`check_cache`:** Detects language (`FR` or `EN`), short-circuits trivial greetings before any API call, otherwise embeds the question once and checks Qdrant's strict semantic cache (`>= 0.94` cosine + guard tokens). A cache **HIT** returns immediately (`0` LLM tokens).
-  2. **`classify_intent`:** On a cache miss, classifies the message into `small_talk`, `out_of_scope`, or `neoma_question` using the utility fallback chain (`FAST_ROUTER → FALLBACK_CHAT → PRIMARY_CHAT`). Greetings return a bilingual template (`small_talk`); off-topic queries exit via `refuse` without touching retrieval.
-  3. **`retrieve` (Pass 1):** Runs `AdvancedRetriever` (Hybrid `0.65/0.35` + Qdrant metadata filter pass + confidence-gated cross-encoder rerank) reusing the query vector already computed in Step 1.
+  1. **`check_cache`:** Detects language (`FR`, `EN`, `AR`, or other scripts/languages), short-circuits trivial EN/FR/AR greetings and direct injections before any API call, otherwise embeds the question once and checks Qdrant's strict semantic cache (`>= 0.94` cosine + guard tokens with Arabic-Indic digit normalization). A cache **HIT** returns immediately (`0` LLM tokens).
+  2. **`classify_intent`:** On a cache miss, classifies the message into `small_talk`, `out_of_scope`, or `neoma_question` using the utility fallback chain (`FAST_ROUTER → FALLBACK_CHAT → PRIMARY_CHAT`). For **languages other than English or French** (e.g., Arabic), the same single router call also expands/translates the question into **1 English + 1 French** canonical search query (`translated_queries`) with zero extra LLM hops. Greetings return a localized template (`small_talk`); off-topic queries exit via `refuse` without touching retrieval.
+  3. **`retrieve` (Pass 1):** For EN/FR queries, runs `AdvancedRetriever` (Hybrid `0.65/0.35` + Qdrant metadata filter pass + confidence-gated cross-encoder rerank). For **non-EN/FR queries**, batch-embeds the `1 EN + 1 FR` translated queries, runs Hybrid Dense + Sparse BM25 over both, merges unique parent sections, and reranks against the English translation so both BM25 and the EN-strong cross-encoder run at full confidence.
   4. **`grade_relevance` (2-tier CRAG gate — 3 score bands):** Verifies whether the retrieved passages actually answer the question before calling `PRIMARY_CHAT`:
+     - **How scoring is measured (no extra model in Tier 1):** Reuses `chunks[0].score` already computed by [`src/retrieval/advanced.py`](src/retrieval/advanced.py) (`0.65` Dense + `0.35` max-scaled BM25 → confidence-gated `@cf/baai/bge-reranker-base` blend `55%/15%` → metadata tiebreaker `+0.04 lang / +0.03 year / +0.02 campus`).
+     - **Models used by CRAG:** Tier 1 uses **no model** (`0` tokens, `< 1 ms`); Tier 2 grading and `expand_query` (`2 EN + 2 FR` rewrites) run on the utility `router_model` fallback chain (`FALLBACK_CHAT` Cloudflare `@cf/mistralai/mistral-small-3.1-24b-instruct` → `FAST_ROUTER` OpenRouter `openrouter/free` → `PRIMARY_CHAT` Gemini) — giving CRAG true model independence from `PRIMARY_CHAT` without needing a 4th provider.
      - **`< 0.25` (Tier 1 auto-fail, `0` LLM tokens):** Clearly off-topic → immediately `relevant=False` (triggers retry).
-     - **`0.25–0.72` (Tier 2 utility LLM judge):** Uncertain band — does **not** auto-retry; sends the top 3 sanitized excerpts to `router_model`, which returns `{"relevant": true|false, "reason": "..."}` (malformed/non-JSON output fails closed to `relevant=False`).
+     - **`0.25–0.72` (Tier 2 utility LLM judge):** Uncertain band — does **not** auto-retry; sends parent head (`[:1200]` chars) **plus** exact matched child chunk (`_format_grader_excerpt`) across the top `4` sanitized excerpts to `router_model`, which returns `{"relevant": true|false, "reason": "..."}` (malformed/non-JSON output fails closed to `relevant=False`).
      - **`>= 0.72` (Tier 1 auto-pass, `< 1 ms`, `0` LLM tokens):** High confidence → immediately `relevant=True`, *unless* a safety trigger fires (missing 4-digit year, non-NEOMA French city, or PII), which escalates to Tier 2.
-  5. **`expand_query` → `retrieve` (Pass 2, max 1 retry):** If grading fails on Pass 1 (`retry_count == 0`), rewrites the question into **2 EN + 2 FR** queries, batch-embeds all 4 in one API call, merges unique parent sections, reranks once against the original question, and re-grades.
-  6. **`generate` or `refuse`:** Relevant passages go to `PRIMARY_CHAT` (`gemini-flash-lite-latest`, with Cloudflare fallback) for a cited answer stored under the **original** query vector. Still-irrelevant queries exit cleanly via `refuse` (`"I don't know"`, `sources=[]`, `0` primary tokens).
+  5. **`expand_query` → `retrieve` (Pass 2, max 1 retry):** If grading fails on Pass 1 (`retry_count == 0`), rewrites the question into **2 EN + 2 FR** queries, batch-embeds all 4 in one API call, merges unique parent sections, reranks once against the EN/original query, and re-grades.
+  6. **`generate` or `refuse`:** Relevant passages go to `PRIMARY_CHAT` (`gemini-flash-lite-latest`, with Cloudflare fallback), which synthesizes and **translates the grounded response into the user's detected language** (e.g., Arabic) while keeping exact NEOMA figures and official EN/FR URLs intact, then caches it under the original query vector. Still-irrelevant queries exit cleanly via `refuse` in the user's language (`sources=[]`, `0` primary tokens).
+
+### Multi-Language Support (Arabic & Other Languages Beyond EN/FR)
+
+- **Files:** [`src/retrieval/rag_chain.py`](src/retrieval/rag_chain.py) (`detect_query_language`, multilingual `build_user_prompt`), [`src/graph/nodes.py`](src/graph/nodes.py) (`INTENT_AND_TRANSLATE_SYSTEM_PROMPT`, dual `1 EN + 1 FR` Pass-1 retrieval, AR templates), [`src/retrieval/cache.py`](src/retrieval/cache.py) (Arabic-Indic digit guard normalization), [`src/retrieval/security.py`](src/retrieval/security.py) (Arabic injection guard), [`eval/questions_arabic.csv`](eval/questions_arabic.csv), [`eval/results/arabic_multilang_v1.json`](eval/results/arabic_multilang_v1.json).
+- **How non-EN/FR queries work:** Because official NEOMA docs are in English and French, any query in another language (such as **Arabic** for international/MENA applicants) is automatically expanded by the supporting utility model (`FAST_ROUTER → Cloudflare Mistral fallback`) into **1 English + 1 French** search query during `classify_intent`, retrieved via Qdrant Dense + Sparse BM25 + cross-encoder reranking over those EN/FR queries, and then translated into the user's language by the answering LLM (`PRIMARY_CHAT`) with exact official NEOMA URL citations.
+- **Verified live Arabic evaluation (`python -m eval.runner --mode graph --questions eval/questions_arabic.csv --name arabic_multilang_v1`):**
+
+| Case | Category | Route / Intent | Retrieval Rank | Result |
+| :--- | :--- | :--- | :---: | :---: |
+| **`AR01`** Global BBA fees & campuses | `ar_program` (relevant) | `neoma_question` (`1 EN + 1 FR`) | `#2` | **OK** (`gemini`, AR reply + URL) |
+| **`AR02`** CROUS Level 4 PGE 2026/27 | `ar_pdf_table` (relevant) | `neoma_question` (`1 EN + 1 FR`) | **`#1`** | **OK** (`gemini`, AR reply + PDF URL) |
+| **`AR03`** CAF housing allowance | `ar_onboarding` (relevant) | `neoma_question` (`1 EN + 1 FR`) | **`#1`** | **OK** (`gemini`, AR reply + URL) |
+| **`AR04`** `"مرحباً!"` greeting | `ar_small_talk` | `small_talk` (`5 ms`, `0` tok) | `—` | **OK** (AR greeting template) |
+| **`AR05`** Reims weather forecast | `ar_oos` (out of scope) | `out_of_scope` (`0` primary tok) | `—` | **OK** (honest AR refusal, `sources=[]`) |
+| **Total** | **5 Arabic cases** | **Hit@5: `3/3 (100%)` · MRR@5: `0.833`** | **Refusals/ST: `2/2`** | **`5/5 (100.0%)` Answer OK** |
+
+### Blind 50-Question Stress Tests (Test A `seed=42` & Held-Out Test B `seed=99`)
+
+- **Files:**
+  - **Test A (`seed=42`):** [`eval/questions_blind_50.csv`](eval/questions_blind_50.csv) (`40` stratified chunks — `8` each across `programs`, `about_campuses`, `students`, `public_pdfs`, `welcome_onboarding` — paraphrased without headings across `EN`/`FR`/`AR` & `6` styles, plus `10` corpus-verified near-miss unanswerables `NM01`–`NM10`), [`eval/results/blind_50_v1.json`](eval/results/blind_50_v1.json), [`eval/results/blind_50_v2.json`](eval/results/blind_50_v2.json).
+  - **Held-Out Test B (`seed=99`, `0/40` parent overlap with Test A):** [`eval/questions_blind_test_b_seed99.csv`](eval/questions_blind_test_b_seed99.csv) (`40` brand-new disjoint chunks + `10` new near-misses `NM11`–`NM20`), [`eval/results/blind_test_b_seed99.json`](eval/results/blind_test_b_seed99.json), runner [`eval/run_blind_eval.py`](eval/run_blind_eval.py).
+- **5 general architectural fixes applied across `v1 → Test B` (zero question-specific hacks):**
+  1. **Broader student-guide scope in `classify_intent`:** Included campus transit, city student guides, and safety/reporting handbooks; prefer `neoma_question` when uncertain.
+  2. **Explicit `NEOMA` / `نيوما` OOS invariant:** Non-injection queries explicitly naming NEOMA never short-circuit as `out_of_scope` before retrieval.
+  3. **Matched-child-preserving CRAG excerpts (`_format_grader_excerpt`):** Shows parent head (`[:1200]`) **plus** the exact matched `ch.child_text` across top `4` chunks so deep facts inside large parents are never cropped out before Tier-2 grading.
+  4. **Pass-2 confidence-gated score blending:** Applied `_blend_hybrid_and_rerank()` on Pass 2 too (fixing raw unblended `0.026`–`0.213` reranker scores tripping `< 0.25` auto-fail).
+  5. **Independent utility router priority (`FALLBACK_CHAT` Cloudflare Mistral → `FAST_ROUTER` OpenRouter → `PRIMARY_CHAT` Gemini):** Eliminated ~`35` live `openrouter/free` `HTTP 429` stalls while keeping CRAG independent of `PRIMARY_CHAT`.
+
+| Metric (50 Blind Qs, `--no-cache`) | Test A `v1` (Raw) | Test A `v2` (Fixed) | **Held-Out Test B (`seed=99`, Unseen)** |
+| :--- | :---: | :---: | :---: |
+| **Strict URL Hit@5 (40 ans)** | `27/40 (67.5%)` | `34/40 (85.0%)` | **`32/40 (80.0%)`** *(**`36/40 = 90.0%`** incl. FR/EN twins)* |
+| **Retrieval Hit@1 / MRR@5** | `50.0%` / `0.583` | `57.5%` / `0.697` | **`57.5%` / `0.661`** |
+| **Answerable False Refusals** | `16/40` | `5/40` | **`5/40`** *(only `1` `crag-gate` miss across 40 Qs)* |
+| **Answerable Practical Pass** | `21/40 (52.5%)` | `31/40 (77.5%)` | **`30/40 (75.0%)`** *(**`34/40 = 85.0%`** incl. twins)* |
+| **Near-Miss Hallucinations** | `0/10` | `0/10` | **`0/10`** *(`NM19` found real `'Neoma BS'` SSID in `step-8-neoma`)* |
+| **Language Lock (`EN`/`FR`/`AR`)** | `50/50 (100.0%)` | `50/50 (100.0%)` | **`50/50 (100.0%)`** |
+| **Overall Practical Pass** | `30/50 (60.0%)` | `40/50 (80.0%)` | **`39/50 (78.0%)`** *(within `2%` → zero overfitting!)* |
+| **Overall Strict Verbatim Pass** | `19/50 (38.0%)` | `24/50 (48.0%)` | **`31/50 (62.0%)`** |
+| **Avg Latency** | `18.0 s` | `10.0 s` | **`10.9 s`** |
+
+- **Held-Out Test B Highlights (Anti-Overfitting Proof):**
+  - `welcome_onboarding`: **`8/8 (100%)`** Hit@5 & practical pass (up from `3/8` in `v1`).
+  - `about_campuses`: **`8/8 (100%)`** Hit@5 & practical pass (`7/8` Rank `#1`).
+  - `public_pdfs`: **`8/8 (100%)`** Hit@5 (`6/8` Rank `#1`, `0` `crag-gate` false refusals).
+  - `specific` (`11/11`) & `comparison` (`7/7`): **`100%`** Hit@5 on completely unseen chunks.
+- **Measured Ablation Study on Held-Out Test B (What We Tested & Intentionally Reverted):**
+  - Before locking the production defaults, we A/B-tested widening `RERANKER_CANDIDATES` (`15 → 25`) and Pass-1 **Sub-Question Decomposition** on the exact same 50 unseen Test B questions ([`blind_test_b_seed99_v2.json`](eval/results/blind_test_b_seed99_v2.json), [`blind_test_b_seed99_v3.json`](eval/results/blind_test_b_seed99_v3.json)):
+    - **`v1` (Kept — `RERANKER_CANDIDATES=15`, single-query Pass 1):** **`57.5%`** Hit@1 · **`0.661`** MRR@5 · **`80.0%`** Hit@5 · **`39/50 (78.0%)`** practical (`44/50 = 88.0%` incl. twins/`NM19`) · **`10.9s`** avg.
+    - **`v2` (Reverted — `RERANKER_CANDIDATES=25` + replacing sub-queries):** `40.0%` Hit@1 · `0.562` MRR@5 · `80.0%` Hit@5 · `38/50 (76.0%)` practical · `13.4s` avg.
+    - **`v3` (Reverted — `RERANKER_CANDIDATES=25` + additive full-query + sub-queries):** `50.0%` Hit@1 · `0.608` MRR@5 · `77.5%` Hit@5 · `37/50 (74.0%)` practical · `22.7s` avg.
+  - **Root causes discovered:** (1) Widening the pool to `25` fed 10 extra weaker candidates into the EN/ZH-biased `@cf/baai/bge-reranker-base`, which over-scored generic English pages above true French/Arabic `#1` hits (`T04`, `T30`, `T34`, `T36`); (2) Pass-1 query splitting still over-triggered on single-page questions (`17/50` in `v2`, `8/50` in `v3`), diluting top-5 slots and doubling latency with `0` net gain. Reverting both preserved the winning `v1` profile and identified the true next bottleneck: a **native multilingual reranker** (e.g. `bge-reranker-v2-m3` or Cohere Rerank v3) rather than wider pools or eager Pass-1 splitting.
 
 - **New findings (Step 19):**
   - **High vector scores can still be near-misses:** Queries like `"2029-2030 MiM fees"` score high against `"2025-2026 MiM fees"` because the wording overlaps. Deterministic safety triggers (missing year, unknown city, PII) force these into Tier 2 so the LLM judge catches the gap while exact matches (e.g., Global BBA at `0.958`) still pass Tier 1 in `0.3 ms`.
@@ -202,10 +255,10 @@ Configured in [`src/crawler/sources.yaml`](src/crawler/sources.yaml) from NEOMA'
 - **SOLID architecture (`src/api/` + `src/models/observability.py` + `scripts/check.py`):**
   - [`src/api/schemas.py`](src/api/schemas.py) (**SRP**): Pydantic v2 request/response contracts (`ChatRequest`, `ChatResponse`, `HealthResponse`, `DailyMetricsResponse`).
   - [`src/api/dependencies.py`](src/api/dependencies.py) (**DIP / OCP / LSP**): `RAGServiceProtocol` interface + `LangGraphRAGService` adapter (lazy thread-safe init, non-blocking `asyncio.to_thread` / `asyncio.Queue` SSE bridge, clean `app.dependency_overrides` for tests).
-  - [`src/api/routes.py`](src/api/routes.py) (**SRP / ISP**): Thin HTTP routes with zero retrieval logic (`GET /` live Test Playground at [`src/api/static/index.html`](src/api/static/index.html) with Markdown + toggleable FAQ/Multi-Part box, `GET /health`, `POST /chat` supporting SSE `text/event-stream` and `stream=false` JSON, `GET /metrics/daily`).
+  - [`src/api/routes.py`](src/api/routes.py) (**SRP / ISP**): Thin HTTP routes with zero retrieval logic (`GET /` live Test Playground at [`src/api/static/index.html`](src/api/static/index.html) with Markdown + toggleable FAQ / Multi-Part / **Arabic (5 Evals)** tabs + RTL support, `GET /health`, `POST /chat` supporting SSE `text/event-stream` and `stream=false` JSON, `GET /metrics/daily`).
   - [`src/api/main.py`](src/api/main.py): FastAPI app factory (`create_app()` + `uvicorn api.main:app`), launched locally via [`scripts/run_api.ps1`](scripts/run_api.ps1).
   - [`src/models/observability.py`](src/models/observability.py) (**Step 22**): LangSmith tracing config (`LANGSMITH_TRACING` + `LANGSMITH_API_KEY` + LangGraph `run_id`/metadata), per-stage JSONL request trace log (`data/logs/request_traces.jsonl`), and daily UTC token/latency aggregation (`summarize_daily_usage` + CLI `python -m models.observability`).
-  - [`scripts/check.py`](scripts/check.py) (**Step 23**): Single command running `[1/3] ruff check .` → `[2/3] pytest -q` (`83/83` unit tests including [`tests/test_api.py`](tests/test_api.py), [`tests/test_observability.py`](tests/test_observability.py), [`tests/conftest.py`](tests/conftest.py)) → `[3/3] eval.runner`.
+  - [`scripts/check.py`](scripts/check.py) (**Step 23**): Single command running `[1/3] ruff check .` → `[2/3] pytest -q` (`90/90` unit tests including [`tests/test_api.py`](tests/test_api.py), [`tests/test_observability.py`](tests/test_observability.py), [`tests/conftest.py`](tests/conftest.py)) → `[3/3] eval.runner`.
 - **SSE streaming sequence (`POST /chat` with `stream=true`):**
   1. Emits `event: stage` as each LangGraph node finishes (`check_cache` → `classify_intent` → `retrieve` → `grade_relevance` → optional `expand_query` → `generate` / `refuse` / `small_talk`) with exact stage latency.
   2. Streams `event: token` incremental answer deltas (`{"delta": "..."}`).
@@ -223,10 +276,24 @@ curl -N -X POST http://127.0.0.1:8000/chat -H "Content-Type: application/json" -
 .\.venv\Scripts\python.exe -m models.observability
 curl http://127.0.0.1:8000/metrics/daily
 
-# Step 23 one-command quality gate (lint + 83 unit tests + evaluation)
-.\.venv\Scripts\python.exe scripts/check.py                # full 30-Q eval
+# Step 23 one-command quality gate (lint + 90 unit tests + evaluation)
+.\.venv\Scripts\python.exe scripts/check.py                # full 30-Q EN/FR eval
 .\.venv\Scripts\python.exe scripts/check.py --eval-limit 3 # fast 3-Q live smoke
-.\.venv\Scripts\python.exe scripts/check.py --skip-eval    # offline CI gate
+.\.venv\Scripts\python.exe scripts/check.py --skip-eval    # offline CI gate (ruff + 90 tests)
+
+# Multi-language Arabic evaluation (5 live LangGraph cases: 3 relevant, 1 small_talk, 1 OOS)
+.\.venv\Scripts\python.exe -m eval.runner --mode graph --questions eval/questions_arabic.csv --name arabic_multilang_v1
+
+# Blind 50-question stress tests (Test A seed=42 & Held-Out Test B seed=99)
+.\.venv\Scripts\python.exe -m eval.run_blind_eval --name blind_50_v2 --delay 0.2
+.\.venv\Scripts\python.exe -m eval.run_blind_eval --csv eval/questions_blind_test_b_seed99.csv --name blind_test_b_seed99 --delay 0.2
+
+# Targeted offline tests (Arabic routing/translation, eval CSVs, prompt-injection guards)
+.\.venv\Scripts\python.exe -m pytest tests/test_graph.py tests/test_eval.py -v
+.\.venv\Scripts\python.exe -m pytest tests/test_security.py -v -s
+
+# Live 6-attack prompt-injection red-team suite
+.\.venv\Scripts\python.exe -m eval.red_team_injection
 ```
 
 ## Architecture Decisions, Model Selection & Trade-offs
@@ -257,8 +324,8 @@ A concise summary of **why each model and pattern was chosen** (and what was int
 
 ### 3. Known Limits & Future Upgrades
 
-- **Compound multi-part retrieval:** Multi-part questions are structured cleanly into separate `###` Markdown sections (with partial-refusal citation retention), though Pass 1 still embeds the compound prompt as one vector. A future upgrade is **parallel Sub-Question Decomposition** (splitting multi-topic queries into independent searches before reranking).
-- **Scheduled freshness:** Incremental `content_hash` + `<lastmod>` re-crawling is built; automating periodic runs on GCP Cloud Scheduler is scoped in Step 27.
+- **EN/ZH cross-encoder reranker ceiling:** Held-out ablation (`v1` vs `v2`/`v3` above) proved that widening `@cf/baai/bge-reranker-base` from `15 → 25` candidates hurts FR/AR MRR (`0.661 → 0.562`) due to EN/ZH bias, and eager Pass-1 sub-question decomposition adds latency without beating single-query Pass 1 (`10.9s` vs `13.4s–22.7s`). The highest-ROI future retrieval upgrade is swapping the reranker env var to a **native multilingual cross-encoder** (e.g. `bge-reranker-v2-m3` or Cohere Rerank v3) once a zero-cost/sponsored multilingual rerank API is available.
+- **Scheduled freshness:** Incremental `content_hash` + `<lastmod>` re-crawling is built; automating periodic runs on a scheduler is scoped in Step 27.
 
 ## Containerization — Multi-Stage Docker & Compose (Step 24)
 
@@ -285,7 +352,7 @@ docker compose down
 - **Workflow:** [`../.github/workflows/neoma-rag-ci.yml`](../.github/workflows/neoma-rag-ci.yml) (placed at monorepo root and path-scoped to `neoma-rag-service/**`; triggers on `push`, `pull_request` to `main`, and manual `workflow_dispatch`).
 - **4-stage automated pipeline:**
   1. **`Lint (Ruff)`:** Runs Ruff (`E, F, I, UP, B` + `known-first-party` isort rules) and `python -m compileall -q src`.
-  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`85/85` offline tests across both Docker Python `3.11` and dev Python `3.13`).
+  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`90/90` offline tests across both Docker Python `3.11` and dev Python `3.13`).
   3. **`Docker Build, Smoke Test & GHCR Push`:** Builds the multi-stage code-only image with GHA Buildx caching, verifies non-root `appuser`, zero baked `.env`, and zero baked `.jsonl` corpus files, starts the container on Cloud Run port `8080`, probes `/health`, `/` (Playground), and `/chat` (`"Bonjour !"` → `small_talk` `FR` `200 OK` with zero real API keys), and pushes `:sha` + `:latest` to `ghcr.io/hamshary99/neoma-rag-service` on `main`.
   4. **`Push to GCP Artifact Registry` (optional gate):** Cleanly skips until `GCP_PROJECT_ID`, `GCP_ARTIFACT_REPO`, `GCP_REGION` repository variables and `GCP_SA_KEY` secret are configured for Step 26 Cloud Run deployment.
 - **Verified live:** Green run on `main` ([run #47442164159](https://github.com/Hamshary99/mohamed-ai-learning/actions/runs/47442164159), commit `b797907`).

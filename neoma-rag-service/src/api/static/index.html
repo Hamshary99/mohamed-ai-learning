@@ -305,7 +305,7 @@
   <header>
     <div class="brand">
       <h1>NEOMA RAG Playground</h1>
-      <span>Bilingual FR + EN • LangGraph + CRAG + SSE</span>
+      <span>Multilingual FR + EN + AR • LangGraph + CRAG + SSE</span>
     </div>
     <div class="status-bar">
       <span id="health-pill" class="pill">Checking /health…</span>
@@ -339,7 +339,7 @@
         <input
           id="q-input"
           type="text"
-          placeholder="Ask in English or French about NEOMA programmes, fees, CROUS, campuses, visa…"
+          placeholder="Ask in English, French, Arabic, or another language about NEOMA programmes, fees, CROUS, campuses, visa…"
           autocomplete="off"
           required
         />
@@ -382,6 +382,13 @@
         { tag: "EN", q: "Does NEOMA have a permanent 100% virtual campus?" },
         { tag: "FR", q: "Où se situe le campus de Paris de NEOMA Business School ?" },
         { tag: "EN", q: "What health care and wellness services are available on NEOMA campuses for students with disabilities?" }
+      ],
+      "Arabic (5 Evals)": [
+        { tag: "AR01 PROGRAM", q: "ما هي رسوم الدراسة والمدن الجامعية لبرنامج Global BBA في نيوما؟" },
+        { tag: "AR02 PDF", q: "ما هو الإعفاء من الرسوم الدراسية الذي يحصل عليه الطالب الحاصل على منحة CROUS المستوى 4 في برنامج PGE لعام 2026/2027؟" },
+        { tag: "AR03 CAF", q: "كيف أطلب مساعدة السكن CAF في فرنسا كطالب دولي في نيوما؟" },
+        { tag: "AR04 SMALL TALK", cls: "guard", q: "مرحباً!" },
+        { tag: "AR05 OOS", cls: "guard", q: "ما هي حالة الطقس في مدينة ريمس هذا الأسبوع؟" }
       ],
       "Multi-Part": [
         { tag: "3-IN-1 EN", q: "What are the Global BBA tuition fees, which campuses host it, and does NEOMA also have a 100% virtual campus?" },
@@ -434,6 +441,7 @@
         const chip = document.createElement("button");
         chip.type = "button";
         chip.className = "q-chip";
+        chip.dir = "auto";
         const tagCls = item.cls ? `tag ${item.cls}` : "tag";
         chip.innerHTML = `<span class="${tagCls}">${item.tag}</span>${escapeHtml(item.q)}`;
         chip.onclick = () => {
@@ -535,6 +543,7 @@
 
       const userBubble = document.createElement("div");
       userBubble.className = "msg user";
+      userBubble.dir = "auto";
       userBubble.textContent = trimmed;
       chatFeed.appendChild(userBubble);
 
@@ -544,6 +553,7 @@
       stagesEl.className = "stages";
       const ansEl = document.createElement("div");
       ansEl.className = "answer-text";
+      ansEl.dir = "auto";
       ansEl.textContent = "Running graph…";
       botBubble.append(stagesEl, ansEl);
       chatFeed.appendChild(botBubble);
@@ -613,6 +623,13 @@
     }
 
     function renderDoneFooter(container, data) {
+      if (data.translated_queries && data.translated_queries.length) {
+        const tr = document.createElement("div");
+        tr.className = "expanded-list";
+        tr.innerHTML = `<strong>Translated 1 EN + 1 FR search queries:</strong> ${data.translated_queries.map(escapeHtml).join(" • ")}`;
+        container.appendChild(tr);
+      }
+
       if (data.expanded_queries && data.expanded_queries.length) {
         const exp = document.createElement("div");
         exp.className = "expanded-list";

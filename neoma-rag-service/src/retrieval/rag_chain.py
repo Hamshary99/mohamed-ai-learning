@@ -54,6 +54,31 @@ _ENGLISH_CUES = frozenset(
 )
 
 
+_SPANISH_CUES = frozenset(
+    {
+        "hola", "gracias", "cual", "cuales", "cuanto", "cuantos", "como", "donde", "cuando",
+        "matricula", "beca", "becas", "alojamiento", "estudiantes", "idioma", "requisitos",
+    }
+)
+_GERMAN_CUES = frozenset(
+    {
+        "hallo", "danke", "welche", "welcher", "wieviel", "studiengebuhren", "stipendium",
+        "wohnung", "studierende", "bewerbung", "kosten",
+    }
+)
+
+LANGUAGE_NAMES: dict[str, str] = {
+    "EN": "English",
+    "FR": "French",
+    "AR": "Arabic",
+    "ES": "Spanish",
+    "DE": "German",
+    "ZH": "Chinese",
+    "RU": "Russian",
+    "HI": "Hindi",
+}
+
+
 class VectorCapableRetriever(Protocol):
     """Strategy interface shared by DenseRetriever and HybridRetriever inside RAGChain."""
 
@@ -71,12 +96,31 @@ class VectorCapableRetriever(Protocol):
 
 
 def detect_query_language(question: str) -> str:
-    """Detect whether a user question is French ('FR') or English ('EN') for strict reply lock."""
+    """Detect user query language code ('FR', 'EN', 'AR', 'ZH', 'RU', 'HI', 'ES', 'DE')."""
+    if re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", question):
+        return "AR"
+    if re.search(r"[\u4E00-\u9FFF]", question):
+        return "ZH"
+    if re.search(r"[\u0400-\u04FF]", question):
+        return "RU"
+    if re.search(r"[\u0900-\u097F]", question):
+        return "HI"
+
+    low = question.lower()
     # Strong French diacritics/elisions immediately tilt toward FR.
-    has_fr_accent = bool(re.search(r"[àâçéèêëîïôùûüœ]|(?:^|\s)[ldjnsqu]'", question.lower()))
-    words = re.findall(r"[a-zA-Z]+", question.lower())
+    has_fr_accent = bool(re.search(r"[àâçéèêëîïôùûüœ]|(?:^|\s)[ldjnsqu]'", low))
+    has_es_mark = bool(re.search(r"[¿¡ñ]", low))
+    has_de_mark = bool(re.search(r"[äöß]", low))
+    words = re.findall(r"[a-zA-Z]+", low)
     fr_score = sum(1 for w in words if w in _FRENCH_CUES) + (2 if has_fr_accent else 0)
     en_score = sum(1 for w in words if w in _ENGLISH_CUES)
+    es_score = sum(1 for w in words if w in _SPANISH_CUES) + (2 if has_es_mark else 0)
+    de_score = sum(1 for w in words if w in _GERMAN_CUES) + (2 if has_de_mark else 0)
+
+    if es_score > max(fr_score, en_score, de_score) and es_score >= 2:
+        return "ES"
+    if de_score > max(fr_score, en_score, es_score) and de_score >= 2:
+        return "DE"
     return "FR" if fr_score > en_score else "EN"
 
 
@@ -134,21 +178,38 @@ def build_user_prompt(
     formatted_context: str,
     target_lang: str = "EN",
     *,
+    lang_name: str | None = None,
     sanitize: bool = True,
 ) -> str:
-    """Wrap sanitized parent sections in data-only <context> tags with strict FR/EN lock."""
+    """Wrap sanitized parent sections in data-only <context> tags with strict language lock."""
     safe_context = sanitize_context_text(formatted_context).text if sanitize else formatted_context
-    if target_lang == "FR":
+    code = target_lang.upper()
+    if code == "FR":
         lang_instruction = (
             "Reply language: FRENCH ONLY (réponds impérativement en français, même si les "
             "extraits sont en anglais). Si le contexte ne permet pas de répondre, écris : "
             "« Je ne dispose pas de cette information dans les sources officielles de NEOMA. »"
         )
-    else:
+    elif code == "EN":
         lang_instruction = (
             "Reply language: ENGLISH ONLY (reply strictly in English, even if the excerpts "
             "are in French). If the context does not answer the question, write: "
             "'I do not have that information in official NEOMA sources.'"
+        )
+    elif code == "AR":
+        lang_instruction = (
+            "Reply language: ARABIC ONLY (أجب باللغة العربية الفصحى فقط، وترجم المعلومات بدقة "
+            "من المصادر الإنجليزية والفرنسية مع الإبقاء على الأرقام والروابط الرسمية كما هي). "
+            "إذا لم يتضمن السياق ما يجيب عن السؤال، اكتب فقط: "
+            "«لا تتوفر لدي هذه المعلومات في المصادر الرسمية لمدرسة NEOMA.»"
+        )
+    else:
+        resolved_name = lang_name or LANGUAGE_NAMES.get(code, code)
+        lang_instruction = (
+            f"Reply language: {resolved_name.upper()} ONLY (reply strictly in {resolved_name}, "
+            "accurately translating the facts from the English/French NEOMA excerpts while "
+            "keeping exact figures and official NEOMA URLs intact). If the context does not "
+            f"answer the question, refuse honestly in {resolved_name} without adding 'Sources:'."
         )
     return (
         f'<context data_only="true">\n{safe_context}\n</context>\n\n'

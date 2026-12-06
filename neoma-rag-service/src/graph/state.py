@@ -19,11 +19,13 @@ class RAGState(TypedDict, total=False):
 
     # Routing & cache
     lang: str
+    lang_name: str
     intent: IntentType
     query_vector: list[float]
     cache_hit: bool
 
     # Retrieval & CRAG loop
+    translated_queries: list[str]
     expanded_queries: list[str]
     retrieved_chunks: list[RetrievedChunk]
     formatted_context: str

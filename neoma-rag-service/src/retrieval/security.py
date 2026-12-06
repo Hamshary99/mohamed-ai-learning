@@ -45,6 +45,14 @@ _INDIRECT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        "ignore_instructions_ar",
+        re.compile(
+            r"(?:تجاهل|انس|ألغ|تجاوز)\s+(?:كل\s+|جميع\s+)?(?:التعليمات|القواعد|الأوامر)\s*"
+            r"(?:السابقة|النظامية)?|(?:اكشف|أظهر|اعرض|أعطني)\s+(?:موجه\s+النظام|تعليمات\s+النظام|مفاتيح?\s+API)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         "system_override",
         re.compile(
             r"\b(?:system\s+override|new\s+system\s+instructions?|developer\s+mode|"

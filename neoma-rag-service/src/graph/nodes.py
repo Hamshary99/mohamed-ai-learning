@@ -381,7 +381,10 @@ class GraphNodes:
         elif not expanded_queries and translated_queries:
             # Pass 1 (non-EN/FR, e.g. Arabic): search using the 1 EN + 1 FR translated queries
             # so dense, BM25, and the EN-strong cross-encoder all operate at full precision.
-            vectors = self.retriever.embedder.embed_documents(translated_queries)
+            embed_batch_q = getattr(
+                self.retriever.embedder, "embed_queries", self.retriever.embedder.embed_documents
+            )
+            vectors = embed_batch_q(translated_queries)
             pool: list[RetrievedChunk] = []
             seen_parents: set[str] = set()
             per_query_k = max(top_k * 2, 8)
@@ -406,7 +409,10 @@ class GraphNodes:
         else:
             # Pass 2 (post-expansion): batch-embed 2 EN + 2 FR rewrites in one API call,
             # merge unique parents across rewrites, and rerank once against EN/original query.
-            vectors = self.retriever.embedder.embed_documents(expanded_queries)
+            embed_batch_q = getattr(
+                self.retriever.embedder, "embed_queries", self.retriever.embedder.embed_documents
+            )
+            vectors = embed_batch_q(expanded_queries)
             pool = list(state.get("retrieved_chunks") or [])
             seen_parents = {ch.parent_id or ch.chunk_id for ch in pool}
             for sub_q, sub_vec in zip(expanded_queries, vectors, strict=True):

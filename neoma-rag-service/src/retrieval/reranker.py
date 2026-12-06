@@ -1,4 +1,4 @@
-"""retrieval/reranker.py - Step 16 Cross-Encoder reranker Factory (Cloudflare, zero PyTorch).
+"""retrieval/reranker.py - Step 16 Cross-Encoder Reranker Factory (Cohere + Cloudflare fallback).
 
 Wiring (Express analogy: a second-stage precision ranker over the top-15 hybrid candidates):
   Input:  user query (str) + candidate list[RetrievedChunk] (typically top 12–15)
@@ -6,12 +6,13 @@ Wiring (Express analogy: a second-stage precision ranker over the top-15 hybrid 
           (unlike bi-encoder embeddings, cross-encoders read query + passage together)
   Output: reranked list[RetrievedChunk] trimmed to top_k (default 5)
 
-Zero hardcoded models or URLs: reads RERANKER_PROVIDER, RERANKER_MODEL, and
-CLOUDFLARE_API_BASE_URL strictly from .env.
+Zero hardcoded models or URLs: reads RERANKER_PROVIDER, RERANKER_MODEL, COHERE_API_BASE_URL,
+CLOUDFLARE_API_BASE_URL, and optional FALLBACK_RERANKER_* strictly from .env.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import replace
@@ -21,6 +22,8 @@ import httpx
 from dotenv import load_dotenv
 
 from retrieval.base import RetrievedChunk
+
+logger = logging.getLogger(__name__)
 
 
 class Reranker(Protocol):
@@ -39,8 +42,98 @@ class Reranker(Protocol):
         ...
 
 
+def _format_candidate_doc(ch: RetrievedChunk, max_chars: int) -> str:
+    """Include page title & section header alongside child_text for sharper cross-encoding."""
+    header = " — ".join(part.strip() for part in (ch.title, ch.section) if part and part.strip())
+    body = f"{header}\n{ch.child_text}" if header else ch.child_text
+    return body[:max_chars]
+
+
+class CohereReranker:
+    """Cohere v2 multilingual cross-encoder reranker (EN/FR/AR 100+ langs, zero PyTorch)."""
+
+    provider = "cohere"
+
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str,
+        base_url: str,
+        max_chars_per_doc: int = 2400,
+        max_retries: int = 2,
+        timeout: float = 30.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        """Configure Cohere /v2/rerank endpoint, auth header, truncation guard, and retries."""
+        if not api_key or not model_name or not base_url:
+            raise ValueError("CohereReranker requires api_key, model_name, and base_url.")
+        self.api_key = api_key
+        self.model_name = model_name
+        self.max_chars_per_doc = max_chars_per_doc
+        self.max_retries = max_retries
+        self.timeout = httpx.Timeout(timeout, connect=10.0)
+        self.transport = transport
+        self._url = f"{base_url.rstrip('/')}/rerank"
+
+    def rerank(
+        self,
+        query: str,
+        candidates: list[RetrievedChunk],
+        top_k: int = 5,
+    ) -> list[RetrievedChunk]:
+        """Score every (query, title+section+child_text) pair via Cohere v2 /rerank."""
+        if not candidates:
+            return []
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "model": self.model_name,
+            "query": query,
+            "documents": [
+                _format_candidate_doc(ch, self.max_chars_per_doc) for ch in candidates
+            ],
+            "top_n": min(top_k, len(candidates)),
+        }
+
+        payload: dict[str, object] | None = None
+        for attempt in range(self.max_retries):
+            try:
+                with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
+                    resp = client.post(self._url, headers=headers, json=body)
+                if resp.status_code in {429, 500, 502, 503, 504} and attempt < self.max_retries - 1:
+                    time.sleep(2.0 * (attempt + 1))
+                    continue
+                if resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"Cohere Reranker HTTP {resp.status_code}: {resp.text[:200]}"
+                    )
+                payload = resp.json()
+                break
+            except httpx.TransportError:
+                if attempt == self.max_retries - 1:
+                    raise
+                time.sleep(2.0 * (attempt + 1))
+
+        if payload is None:
+            return candidates[:top_k]
+
+        scored_items = payload.get("results") or []
+        reranked: list[RetrievedChunk] = []
+        for entry in scored_items:  # type: ignore[union-attr]
+            idx = int(entry["index"])
+            if 0 <= idx < len(candidates):
+                score = round(float(entry["relevance_score"]), 4)
+                reranked.append(replace(candidates[idx], score=score))
+
+        reranked.sort(key=lambda ch: ch.score, reverse=True)
+        return reranked[:top_k]
+
+
 class CloudflareReranker:
-    """Cloudflare Workers AI cross-encoder reranker (multilingual XLM-R, zero PyTorch)."""
+    """Cloudflare Workers AI cross-encoder reranker (zero PyTorch)."""
 
     provider = "cloudflare"
 
@@ -123,22 +216,74 @@ class CloudflareReranker:
         return reranked[:top_k]
 
 
-def create_reranker(transport: httpx.BaseTransport | None = None) -> Reranker | None:
-    """Factory that builds the configured Reranker from .env, or None if disabled."""
-    load_dotenv()
-    provider = os.getenv("RERANKER_PROVIDER", "").strip().lower()
-    if not provider:
-        return None
+class FallbackReranker:
+    """Chain of cross-encoder rerankers that fails over cleanly on 429/quota/outage errors."""
 
-    model_name = os.getenv("RERANKER_MODEL", "").strip()
-    if not model_name:
-        raise ValueError("Missing RERANKER_MODEL in .env.")
+    def __init__(self, rerankers: list[Reranker]) -> None:
+        if not rerankers:
+            raise ValueError("FallbackReranker requires at least one Reranker.")
+        self.rerankers = rerankers
+        self.provider = rerankers[0].provider
+        self.model_name = rerankers[0].model_name
+        self.last_provider = rerankers[0].provider
+        self.last_model = rerankers[0].model_name
 
+    def rerank(
+        self,
+        query: str,
+        candidates: list[RetrievedChunk],
+        top_k: int = 5,
+    ) -> list[RetrievedChunk]:
+        """Try each configured reranker in order; fall back to input order if all fail."""
+        if not candidates:
+            return []
+        for idx, reranker in enumerate(self.rerankers):
+            try:
+                out = reranker.rerank(query, candidates, top_k=top_k)
+                self.last_provider = reranker.provider
+                self.last_model = reranker.model_name
+                return out
+            except (RuntimeError, httpx.HTTPError) as exc:
+                next_step = (
+                    "trying fallback" if idx < len(self.rerankers) - 1 else "returning hybrid order"
+                )
+                logger.warning(
+                    "Reranker %s/%s failed (%s); %s",
+                    reranker.provider,
+                    reranker.model_name,
+                    exc,
+                    next_step,
+                )
+        return candidates[:top_k]
+
+
+def _build_single_reranker(
+    provider: str,
+    model_name: str,
+    *,
+    api_key_override: str = "",
+    transport: httpx.BaseTransport | None = None,
+) -> Reranker:
+    """Instantiate one concrete Reranker from provider name + env configuration."""
+    if provider == "cohere":
+        api_key = (
+            api_key_override
+            or os.getenv("RERANKER_API_KEY", "").strip()
+            or os.getenv("COHERE_API_KEY", "").strip()
+        )
+        base_url = os.getenv("COHERE_API_BASE_URL", "").strip()
+        return CohereReranker(
+            api_key=api_key,
+            model_name=model_name,
+            base_url=base_url,
+            transport=transport,
+        )
     if provider == "cloudflare":
         account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
         token = (
-            os.getenv("RERANKER_API_KEY", "").strip()
+            api_key_override
             or os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+            or os.getenv("RERANKER_API_KEY", "").strip()
         )
         base_url = os.getenv("CLOUDFLARE_API_BASE_URL", "").strip()
         return CloudflareReranker(
@@ -149,3 +294,34 @@ def create_reranker(transport: httpx.BaseTransport | None = None) -> Reranker | 
             transport=transport,
         )
     raise ValueError(f"Unsupported RERANKER_PROVIDER: {provider!r}")
+
+
+def create_reranker(transport: httpx.BaseTransport | None = None) -> Reranker | None:
+    """Factory that builds the configured Reranker (with optional fallback) from .env."""
+    load_dotenv()
+    provider = os.getenv("RERANKER_PROVIDER", "").strip().lower()
+    if not provider:
+        return None
+
+    model_name = os.getenv("RERANKER_MODEL", "").strip()
+    if not model_name:
+        raise ValueError("Missing RERANKER_MODEL in .env.")
+
+    primary = _build_single_reranker(provider, model_name, transport=transport)
+
+    fb_provider = os.getenv("FALLBACK_RERANKER_PROVIDER", "").strip().lower()
+    fb_model = os.getenv("FALLBACK_RERANKER_MODEL", "").strip()
+    if fb_provider and fb_model and (fb_provider != provider or fb_model != model_name):
+        fb_key = os.getenv("FALLBACK_RERANKER_API_KEY", "").strip()
+        try:
+            fallback = _build_single_reranker(
+                fb_provider,
+                fb_model,
+                api_key_override=fb_key,
+                transport=transport,
+            )
+            return FallbackReranker([primary, fallback])
+        except ValueError as exc:
+            logger.warning("Skipping invalid fallback reranker %s: %s", fb_provider, exc)
+
+    return primary

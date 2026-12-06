@@ -195,6 +195,100 @@ class GeminiEmbeddings:
         return self._embed([text], "RETRIEVAL_QUERY")[0]
 
 
+class CohereEmbeddings:
+    """Cohere v2 REST embedding client (embed-v4.0 / embed-multilingual-v3.0, zero PyTorch)."""
+
+    provider = "cohere"
+
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str,
+        dimensions: int,
+        base_url: str,
+        batch_size: int = 96,
+        max_retries: int = 4,
+        timeout: float = 60.0,
+    ) -> None:
+        """Configure Cohere /v2/embed credentials, Matryoshka dimension, batching, and retries."""
+        if not api_key or not model_name or not base_url:
+            raise ValueError("CohereEmbeddings requires api_key, model_name, and base_url.")
+        self.api_key = api_key
+        self.model_name = model_name
+        self.dimensions = dimensions
+        self.batch_size = batch_size
+        self.max_retries = max_retries
+        self.timeout = httpx.Timeout(timeout, connect=10.0, read=45.0)
+        self._url = f"{base_url.rstrip('/')}/embed"
+
+    def _embed(self, texts: list[str], input_type: str) -> list[list[float]]:
+        """POST batches to Cohere /v2/embed with L2 normalization and 429 backoff."""
+        if not texts:
+            return []
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        vectors: list[list[float]] = []
+        with httpx.Client(timeout=self.timeout) as client:
+            for i in range(0, len(texts), self.batch_size):
+                batch = texts[i : i + self.batch_size]
+                body: dict[str, object] = {
+                    "model": self.model_name,
+                    "input_type": input_type,
+                    "texts": batch,
+                    "embedding_types": ["float"],
+                    "truncate": "END",
+                }
+                if self.model_name.startswith("embed-v4"):
+                    body["output_dimension"] = self.dimensions
+                for attempt in range(self.max_retries):
+                    try:
+                        resp = client.post(self._url, headers=headers, json=body)
+                        if (
+                            resp.status_code in {429, 500, 502, 503, 504}
+                            and attempt < self.max_retries - 1
+                        ):
+                            wait_s = 15.0 if resp.status_code == 429 else 2.0 ** (attempt + 1)
+                            print(
+                                f"  [cohere HTTP {resp.status_code}] retry in {wait_s:.0f}s...",
+                                flush=True,
+                            )
+                            time.sleep(wait_s)
+                            continue
+                        if resp.status_code >= 400:
+                            raise RuntimeError(
+                                f"Cohere Embed HTTP {resp.status_code}: {resp.text[:240]}"
+                            )
+                        data = resp.json()
+                        raw_vecs = data["embeddings"]["float"]
+                        vectors.extend(l2_normalize(vec) for vec in raw_vecs)
+                        break
+                    except httpx.TransportError as exc:
+                        if attempt == self.max_retries - 1:
+                            raise
+                        wait_s = 2.0 ** (attempt + 1)
+                        print(
+                            f"  [cohere embed transport retry] {type(exc).__name__}; "
+                            f"sleeping {wait_s:.0f}s",
+                            flush=True,
+                        )
+                        time.sleep(wait_s)
+        return vectors
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Embed document chunks with Cohere search_document input_type."""
+        return self._embed(texts, "search_document")
+
+    def embed_queries(self, texts: list[str]) -> list[list[float]]:
+        """Batch-embed multiple search queries with Cohere search_query input_type."""
+        return self._embed(texts, "search_query")
+
+    def embed_query(self, text: str) -> list[float]:
+        """Embed a single query string with Cohere search_query input_type."""
+        return self._embed([text], "search_query")[0]
+
+
 def create_embedding_client(
     provider: str | None = None,
     model_name: str | None = None,
@@ -222,6 +316,21 @@ def create_embedding_client(
         resolved_base = (base_url or _require_env("GEMINI_API_BASE_URL")).strip()
         return GeminiEmbeddings(
             api_key=_require_env("EMBEDDING_API_KEY"),
+            model_name=resolved_model,
+            dimensions=resolved_dims,
+            base_url=resolved_base,
+        )
+    if resolved_provider == "cohere":
+        resolved_base = (base_url or _require_env("COHERE_API_BASE_URL")).strip()
+        api_key = (
+            os.getenv("EMBEDDING_API_KEY", "").strip()
+            or os.getenv("COHERE_API_KEY", "").strip()
+            or os.getenv("RERANKER_API_KEY", "").strip()
+        )
+        if not api_key:
+            raise ValueError("Missing EMBEDDING_API_KEY / COHERE_API_KEY for Cohere embeddings.")
+        return CohereEmbeddings(
+            api_key=api_key,
             model_name=resolved_model,
             dimensions=resolved_dims,
             base_url=resolved_base,

@@ -12,7 +12,7 @@ from retrieval.base import RetrievedChunk
 from retrieval.bm25 import BM25Index
 from retrieval.dense import ParentStore
 from retrieval.filters import build_qdrant_filter, extract_query_filters
-from retrieval.reranker import CloudflareReranker
+from retrieval.reranker import CloudflareReranker, CohereReranker, FallbackReranker
 
 
 def test_extract_query_filters_and_qdrant_filter_construction() -> None:
@@ -76,6 +76,104 @@ def test_cloudflare_reranker_reorders_candidates_by_cross_encoder_score() -> Non
     out = reranker.rerank("Global BBA fees?", candidates, top_k=2)
     assert out[0].chunk_id == "c1"
     assert out[0].score == 0.991
+
+
+def test_cohere_reranker_sends_title_and_reorders_by_relevance_score() -> None:
+    """CohereReranker sends title+section+child_text to /v2/rerank and sorts descending."""
+    captured: dict[str, object] = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        captured["url"] = str(request.url)
+        captured["auth"] = request.headers.get("authorization")
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"index": 1, "relevance_score": 0.9421},
+                    {"index": 0, "relevance_score": 0.1120},
+                ]
+            },
+        )
+
+    reranker = CohereReranker(
+        api_key="cohere-test-key",
+        model_name="rerank-v4.0-pro",
+        base_url="https://mock.cohere.test/v2",
+        transport=httpx.MockTransport(_handler),
+    )
+    candidates = [
+        RetrievedChunk(
+            "c0",
+            "p0",
+            "https://neoma-bs.com/other",
+            0.70,
+            "en",
+            "Campus News",
+            "Events",
+            [],
+            None,
+            None,
+            "Welcome week events.",
+        ),
+        RetrievedChunk(
+            "c1",
+            "p1",
+            "https://neoma-bs.fr/formations/global-bba",
+            0.65,
+            "fr",
+            "Global BBA",
+            "Frais de scolarité",
+            [],
+            "Global BBA",
+            "2026-27",
+            "Les frais de scolarité sont de 14 500 € par an.",
+        ),
+    ]
+    out = reranker.rerank("Frais de scolarité Global BBA ?", candidates, top_k=2)
+    assert captured["url"] == "https://mock.cohere.test/v2/rerank"
+    assert captured["auth"] == "Bearer cohere-test-key"
+    docs = captured["body"]["documents"]  # type: ignore[index]
+    assert "Global BBA — Frais de scolarité" in docs[1]
+    assert out[0].chunk_id == "c1"
+    assert out[0].score == 0.9421
+
+
+def test_fallback_reranker_fails_over_from_cohere_429_to_cloudflare() -> None:
+    """When Cohere hits HTTP 429, FallbackReranker silently fails over to Cloudflare."""
+    cohere_429 = CohereReranker(
+        api_key="k",
+        model_name="rerank-v4.0-pro",
+        base_url="https://mock.cohere.test/v2",
+        max_retries=1,
+        transport=httpx.MockTransport(lambda _: httpx.Response(429, text="rate limit exceeded")),
+    )
+    cf_ok = CloudflareReranker(
+        account_id="acc",
+        api_token="tok",
+        model_name="@cf/baai/bge-reranker-base",
+        base_url="https://mock.cf.test/v4",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "result": {"response": [{"id": 1, "score": 0.88}, {"id": 0, "score": 0.12}]},
+                },
+            )
+        ),
+    )
+    chain = FallbackReranker([cohere_429, cf_ok])
+    candidates = [
+        RetrievedChunk("c0", "p0", "https://neoma.fr/a", 0.7, "en", "", "", [], None, None, "a"),
+        RetrievedChunk("c1", "p1", "https://neoma.fr/b", 0.6, "en", "", "", [], None, None, "b"),
+    ]
+    out = chain.rerank("test query", candidates, top_k=2)
+    assert out[0].chunk_id == "c1"
+    assert out[0].score == 0.88
+    assert chain.last_provider == "cloudflare"
 
 
 class _TieEmbedder:

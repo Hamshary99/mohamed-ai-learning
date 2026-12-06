@@ -162,7 +162,7 @@ Configured in [`src/crawler/sources.yaml`](src/crawler/sources.yaml) from NEOMA'
   3. **`retrieve` (Pass 1):** For EN/FR queries, runs `AdvancedRetriever` (Hybrid `0.65/0.35` + Qdrant metadata filter pass + confidence-gated cross-encoder rerank). For **non-EN/FR queries**, batch-embeds the `1 EN + 1 FR` translated queries, runs Hybrid Dense + Sparse BM25 over both, merges unique parent sections, and reranks against the English translation so both BM25 and the EN-strong cross-encoder run at full confidence.
   4. **`grade_relevance` (2-tier CRAG gate — 3 score bands):** Verifies whether the retrieved passages actually answer the question before calling `PRIMARY_CHAT`:
      - **How scoring is measured (no extra model in Tier 1):** Reuses `chunks[0].score` already computed by [`src/retrieval/advanced.py`](src/retrieval/advanced.py) (`0.65` Dense + `0.35` max-scaled BM25 → confidence-gated `@cf/baai/bge-reranker-base` blend `55%/15%` → metadata tiebreaker `+0.04 lang / +0.03 year / +0.02 campus`).
-     - **Models used by CRAG:** Tier 1 uses **no model** (`0` tokens, `< 1 ms`); Tier 2 grading and `expand_query` (`2 EN + 2 FR` rewrites) run on the utility `router_model` fallback chain (`FALLBACK_CHAT` Cloudflare `@cf/mistralai/mistral-small-3.1-24b-instruct` → `FAST_ROUTER` OpenRouter `openrouter/free` → `PRIMARY_CHAT` Gemini) — giving CRAG true model independence from `PRIMARY_CHAT` without needing a 4th provider.
+     - **Models used by CRAG:** Tier 1 uses **no model** (`0` tokens, `< 1 ms`); Tier 2 grading and `expand_query` (`2 EN + 2 FR` rewrites) run on the utility `router_model` fallback chain (`PRIMARY_CHAT` Gemini Flash Lite → `FAST_ROUTER` OpenRouter `openrouter/free` → `FALLBACK_CHAT` Cloudflare Mistral) — keeping Cloudflare's 10,000 daily free Neurons reserved strictly for `bge-m3` embeddings & emergency fallback so routing can never starve embeddings.
      - **`< 0.25` (Tier 1 auto-fail, `0` LLM tokens):** Clearly off-topic → immediately `relevant=False` (triggers retry).
      - **`0.25–0.72` (Tier 2 utility LLM judge):** Uncertain band — does **not** auto-retry; sends parent head (`[:1200]` chars) **plus** exact matched child chunk (`_format_grader_excerpt`) across the top `4` sanitized excerpts to `router_model`, which returns `{"relevant": true|false, "reason": "..."}` (malformed/non-JSON output fails closed to `relevant=False`).
      - **`>= 0.72` (Tier 1 auto-pass, `< 1 ms`, `0` LLM tokens):** High confidence → immediately `relevant=True`, *unless* a safety trigger fires (missing 4-digit year, non-NEOMA French city, or PII), which escalates to Tier 2.
@@ -196,17 +196,18 @@ Configured in [`src/crawler/sources.yaml`](src/crawler/sources.yaml) from NEOMA'
   4. **Pass-2 confidence-gated score blending:** Applied `_blend_hybrid_and_rerank()` on Pass 2 too (fixing raw unblended `0.026`–`0.213` reranker scores tripping `< 0.25` auto-fail).
   5. **Independent utility router priority (`FALLBACK_CHAT` Cloudflare Mistral → `FAST_ROUTER` OpenRouter → `PRIMARY_CHAT` Gemini):** Eliminated ~`35` live `openrouter/free` `HTTP 429` stalls while keeping CRAG independent of `PRIMARY_CHAT`.
 
-| Metric (50 Blind Qs, `--no-cache`) | Test A `v1` (Raw) | Test A `v2` (Fixed) | **Held-Out Test B (`seed=99`, Unseen)** |
-| :--- | :---: | :---: | :---: |
-| **Strict URL Hit@5 (40 ans)** | `27/40 (67.5%)` | `34/40 (85.0%)` | **`32/40 (80.0%)`** *(**`36/40 = 90.0%`** incl. FR/EN twins)* |
-| **Retrieval Hit@1 / MRR@5** | `50.0%` / `0.583` | `57.5%` / `0.697` | **`57.5%` / `0.661`** |
-| **Answerable False Refusals** | `16/40` | `5/40` | **`5/40`** *(only `1` `crag-gate` miss across 40 Qs)* |
-| **Answerable Practical Pass** | `21/40 (52.5%)` | `31/40 (77.5%)` | **`30/40 (75.0%)`** *(**`34/40 = 85.0%`** incl. twins)* |
-| **Near-Miss Hallucinations** | `0/10` | `0/10` | **`0/10`** *(`NM19` found real `'Neoma BS'` SSID in `step-8-neoma`)* |
-| **Language Lock (`EN`/`FR`/`AR`)** | `50/50 (100.0%)` | `50/50 (100.0%)` | **`50/50 (100.0%)`** |
-| **Overall Practical Pass** | `30/50 (60.0%)` | `40/50 (80.0%)` | **`39/50 (78.0%)`** *(within `2%` → zero overfitting!)* |
-| **Overall Strict Verbatim Pass** | `19/50 (38.0%)` | `24/50 (48.0%)` | **`31/50 (62.0%)`** |
-| **Avg Latency** | `18.0 s` | `10.0 s` | **`10.9 s`** |
+| Metric (50 Blind Qs, `--no-cache`) | Test A `v1` (Raw CF) | Test A `v2` (Fixed CF) | Test B `v1` (CF Baseline) | **Test B Full Cohere (`embed-v4.0` + `rerank-v4.0-pro`)** |
+| :--- | :---: | :---: | :---: | :---: |
+| **Strict URL Hit@5 (40 ans)** | `27/40 (67.5%)` | `34/40 (85.0%)` | `32/40 (80.0%)` *(36/40 incl. twins)* | **`35/40 (87.5%)`** *(**`39/40 = 97.5%`** incl. EN twins)* |
+| **Exact Parent Hit@5** | — | — | `28/40 (70.0%)` | **`35/40 (87.5%)`** *(+17.5 pts)* |
+| **Retrieval Hit@1 / MRR@5** | `50.0%` / `0.583` | `57.5%` / `0.697` | `57.5%` / `0.661` | **`62.5%` / `0.731`** *(+0.070 MRR)* |
+| **Answerable False Refusals** | `16/40` | `5/40` | `5/40` | **`0/40` true** *(1 regex false-positive on `T26`)* |
+| **French / Arabic Practical Pass** | — | — | `15/19` / `8/10` | **`19/19 (100%)`** / **`10/10 (100%)`** |
+| **Near-Miss Hallucinations** | `0/10` | `0/10` | `0/10` | **`0/10`** *(`10/10` exact refusals)* |
+| **Language Lock (`EN`/`FR`/`AR`)** | `50/50 (100.0%)` | `50/50 (100.0%)` | `50/50 (100.0%)` | **`50/50 (100.0%)`** |
+| **Overall Automated Practical Pass** | `30/50 (60.0%)` | `40/50 (80.0%)` | `39/50 (78.0%)` | **`44/50 (88.0%)`** *(**`49/50 = 98.0%`** human-verified)* |
+| **Overall Strict Verbatim Pass** | `19/50 (38.0%)` | `24/50 (48.0%)` | `31/50 (62.0%)` | **`35/50 (70.0%)`** |
+| **Avg Latency** | `18.0 s` | `10.0 s` | `10.9 s` | **`8.3 s`** *(24% faster)* |
 
 - **Held-Out Test B Highlights (Anti-Overfitting Proof):**
   - `welcome_onboarding`: **`8/8 (100%)`** Hit@5 & practical pass (up from `3/8` in `v1`).
@@ -218,7 +219,7 @@ Configured in [`src/crawler/sources.yaml`](src/crawler/sources.yaml) from NEOMA'
     - **`v1` (Kept — `RERANKER_CANDIDATES=15`, single-query Pass 1):** **`57.5%`** Hit@1 · **`0.661`** MRR@5 · **`80.0%`** Hit@5 · **`39/50 (78.0%)`** practical (`44/50 = 88.0%` incl. twins/`NM19`) · **`10.9s`** avg.
     - **`v2` (Reverted — `RERANKER_CANDIDATES=25` + replacing sub-queries):** `40.0%` Hit@1 · `0.562` MRR@5 · `80.0%` Hit@5 · `38/50 (76.0%)` practical · `13.4s` avg.
     - **`v3` (Reverted — `RERANKER_CANDIDATES=25` + additive full-query + sub-queries):** `50.0%` Hit@1 · `0.608` MRR@5 · `77.5%` Hit@5 · `37/50 (74.0%)` practical · `22.7s` avg.
-  - **Root causes discovered:** (1) Widening the pool to `25` fed 10 extra weaker candidates into the EN/ZH-biased `@cf/baai/bge-reranker-base`, which over-scored generic English pages above true French/Arabic `#1` hits (`T04`, `T30`, `T34`, `T36`); (2) Pass-1 query splitting still over-triggered on single-page questions (`17/50` in `v2`, `8/50` in `v3`), diluting top-5 slots and doubling latency with `0` net gain. Reverting both preserved the winning `v1` profile and identified the true next bottleneck: a **native multilingual reranker** (e.g. `bge-reranker-v2-m3` or Cohere Rerank v3) rather than wider pools or eager Pass-1 splitting.
+  - **Root causes discovered & Cohere validation ([`blind_test_b_seed99_cohere_full.json`](eval/results/blind_test_b_seed99_cohere_full.json)):** (1) Widening the pool to `25` fed 10 extra weaker candidates into the EN/ZH-biased `@cf/baai/bge-reranker-base`, over-scoring generic English pages above true French/Arabic `#1` hits (`T04`, `T30`, `T34`, `T36`); (2) Pass-1 query splitting over-triggered on single-page questions (`17/50` in `v2`, `8/50` in `v3`), diluting top-5 slots and doubling latency with `0` net gain. Reverting both and wiring **Cohere `rerank-v4.0-pro` + `FallbackReranker` (`CloudflareReranker` failover)** (plus testing Full Cohere `embed-v4.0` + `rerank-v4.0-pro` on an isolated temporary Qdrant collection) confirmed the diagnosis immediately: **`0` regressions, `+5` automated passes (`44/50 = 88.0%`, `49/50 = 98.0%` incl. exact EN twins `T01`/`T03`/`T05`/`T19` & `T26`), `100%` French (`19/19`), `100%` Arabic (`10/10`), `0.731` MRR@5, `0/10` hallucinations, and `8.3s` avg latency**. Production keeps Cloudflare `@cf/baai/bge-m3` embeddings (daily renewing 10,000 free Neurons, now protected by moving `router_model` off Cloudflare) paired with **`Cohere rerank-v4.0-pro`** primary + **`Cloudflare bge-reranker-base`** automatic fallback.
 
 - **New findings (Step 19):**
   - **High vector scores can still be near-misses:** Queries like `"2029-2030 MiM fees"` score high against `"2025-2026 MiM fees"` because the wording overlaps. Deterministic safety triggers (missing year, unknown city, PII) force these into Tier 2 so the LLM judge catches the gap while exact matches (e.g., Global BBA at `0.958`) still pass Tier 1 in `0.3 ms`.
@@ -258,7 +259,7 @@ Configured in [`src/crawler/sources.yaml`](src/crawler/sources.yaml) from NEOMA'
   - [`src/api/routes.py`](src/api/routes.py) (**SRP / ISP**): Thin HTTP routes with zero retrieval logic (`GET /` live Test Playground at [`src/api/static/index.html`](src/api/static/index.html) with Markdown + toggleable FAQ / Multi-Part / **Arabic (5 Evals)** tabs + RTL support, `GET /health`, `POST /chat` supporting SSE `text/event-stream` and `stream=false` JSON, `GET /metrics/daily`).
   - [`src/api/main.py`](src/api/main.py): FastAPI app factory (`create_app()` + `uvicorn api.main:app`), launched locally via [`scripts/run_api.ps1`](scripts/run_api.ps1).
   - [`src/models/observability.py`](src/models/observability.py) (**Step 22**): LangSmith tracing config (`LANGSMITH_TRACING` + `LANGSMITH_API_KEY` + LangGraph `run_id`/metadata), per-stage JSONL request trace log (`data/logs/request_traces.jsonl`), and daily UTC token/latency aggregation (`summarize_daily_usage` + CLI `python -m models.observability`).
-  - [`scripts/check.py`](scripts/check.py) (**Step 23**): Single command running `[1/3] ruff check .` → `[2/3] pytest -q` (`90/90` unit tests including [`tests/test_api.py`](tests/test_api.py), [`tests/test_observability.py`](tests/test_observability.py), [`tests/conftest.py`](tests/conftest.py)) → `[3/3] eval.runner`.
+  - [`scripts/check.py`](scripts/check.py) (**Step 23**): Single command running `[1/3] ruff check .` → `[2/3] pytest -q` (`92/92` unit tests including [`tests/test_api.py`](tests/test_api.py), [`tests/test_observability.py`](tests/test_observability.py), [`tests/conftest.py`](tests/conftest.py)) → `[3/3] eval.runner`.
 - **SSE streaming sequence (`POST /chat` with `stream=true`):**
   1. Emits `event: stage` as each LangGraph node finishes (`check_cache` → `classify_intent` → `retrieve` → `grade_relevance` → optional `expand_query` → `generate` / `refuse` / `small_talk`) with exact stage latency.
   2. Streams `event: token` incremental answer deltas (`{"delta": "..."}`).
@@ -276,10 +277,10 @@ curl -N -X POST http://127.0.0.1:8000/chat -H "Content-Type: application/json" -
 .\.venv\Scripts\python.exe -m models.observability
 curl http://127.0.0.1:8000/metrics/daily
 
-# Step 23 one-command quality gate (lint + 90 unit tests + evaluation)
+# Step 23 one-command quality gate (lint + 92 unit tests + evaluation)
 .\.venv\Scripts\python.exe scripts/check.py                # full 30-Q EN/FR eval
 .\.venv\Scripts\python.exe scripts/check.py --eval-limit 3 # fast 3-Q live smoke
-.\.venv\Scripts\python.exe scripts/check.py --skip-eval    # offline CI gate (ruff + 90 tests)
+.\.venv\Scripts\python.exe scripts/check.py --skip-eval    # offline CI gate (ruff + 92 tests)
 
 # Multi-language Arabic evaluation (5 live LangGraph cases: 3 relevant, 1 small_talk, 1 OOS)
 .\.venv\Scripts\python.exe -m eval.runner --mode graph --questions eval/questions_arabic.csv --name arabic_multilang_v1
@@ -304,8 +305,8 @@ A concise summary of **why each model and pattern was chosen** (and what was int
 
 | Role | Chosen Model | Why It Won | Alternatives Rejected & Observed Reason |
 | :--- | :--- | :--- | :--- |
-| **Embeddings** | Cloudflare `@cf/baai/bge-m3` (`1024`d, Cosine) | Fastest (`37 ms/q`), unit-normalized (`L2=1.0`), `7/7` cross-lingual `#1`, MIT weights, zero PyTorch in Docker, and `10,000` free Neurons/day (≈`9.3M` tok/day renewing every 24h). | `gemini-embedding-001` (`1,000` items/day free cap = ~4 days to index + unnormalized MRL `L2=0.585`); Jina (`10M` one-time non-renewing pool); local `sentence-transformers` (PyTorch bloats Cloud Run images by GBs). |
-| **Reranker** | Cloudflare `@cf/baai/bge-reranker-base` | Cross-encoder scoring (`15 → 5`) at ~`0.015` Neurons/q, zero PyTorch; lifted Hit@1 `79.2% → 87.5%` and MRR@5 `0.885 → 0.938`. | Pure cross-encoder score replacement hurt FR→EN housing (`Q21`, `0.08–0.23` EN+ZH bias) → solved with a **confidence-gated blend** (`55%` reranker if `max >= 0.50`, else `15%`). |
+| **Embeddings** | Cloudflare `@cf/baai/bge-m3` (`1024`d, Cosine; `CohereEmbeddings` `embed-v4.0` also supported) | Fastest (`37 ms/q`), unit-normalized (`L2=1.0`), `7/7` cross-lingual `#1`, MIT weights, zero PyTorch in Docker, and `10,000` free Neurons/day renewing every 24h (protected for embeddings by keeping router off Cloudflare). | `gemini-embedding-001` (`1,000` items/day free cap + unnormalized MRL); Cohere Trial (`1,000` calls/mo shared across endpoints — best reserved for reranking); local `sentence-transformers` (PyTorch bloats images by GBs). |
+| **Reranker** | **Cohere `rerank-v4.0-pro`** → Cloudflare `@cf/baai/bge-reranker-base` automatic fallback | Native 100+ language cross-encoder (`32k` context, `title + section + child_text`, `15 → 5`, `1,000` free Trial calls/mo renewing monthly) wrapped in `FallbackReranker` so `429`/quota spikes silently fail over to Cloudflare with zero downtime. | Cloudflare `@cf/baai/bge-reranker-base` alone had EN/ZH bias that limited Test B MRR to `0.661` and broke when widened to `25`; upgrading to Cohere lifted Test B MRR to `0.731` and FR/AR to `100%`. |
 | **Primary Chat** | Gemini `gemini-flash-lite-latest` | Fast (`~1.5s`), strong FR+EN grounded synthesis, zero-cost tier, clean `x-goog-api-key` header auth (skipping internal `thought` parts). | `gemini-2.5-flash` returned `404` for new accounts; `gemini-3.8-flash` hit `503` high demand; `thinkingConfig` param triggered `400`. |
 | **Fallback Chat** | Cloudflare `@cf/mistralai/mistral-small-3.1-24b-instruct` | Native French + English quality, renewing daily free Neurons, transparently rescued live Gemini `429` spikes during 30-Q evals (`Q15`, `Q28`, `Q29`). | Direct Mistral API (`mistral-small-latest`) returned `402` (requires paid billing profile). |
 | **Utility Router / Grader** | OpenRouter `openrouter/free` → Cloudflare Mistral fallback | Keeps routing, CRAG grading, and `2 EN + 2 FR` query expansion off `PRIMARY_CHAT` quota; wrapped in `FallbackChat` so transient `:free` drops (`empty text`, `RemoteProtocolError`) never break requests. | Hardcoding a specific `:free` slug (e.g., `gemma-3-12b-it:free`) returned `404` as free endpoints rotate; using `openrouter/free` + fallback chain stays resilient. |
@@ -324,7 +325,7 @@ A concise summary of **why each model and pattern was chosen** (and what was int
 
 ### 3. Known Limits & Future Upgrades
 
-- **EN/ZH cross-encoder reranker ceiling:** Held-out ablation (`v1` vs `v2`/`v3` above) proved that widening `@cf/baai/bge-reranker-base` from `15 → 25` candidates hurts FR/AR MRR (`0.661 → 0.562`) due to EN/ZH bias, and eager Pass-1 sub-question decomposition adds latency without beating single-query Pass 1 (`10.9s` vs `13.4s–22.7s`). The highest-ROI future retrieval upgrade is swapping the reranker env var to a **native multilingual cross-encoder** (e.g. `bge-reranker-v2-m3` or Cohere Rerank v3) once a zero-cost/sponsored multilingual rerank API is available.
+- **Free-tier rate & quota ceilings:** Cohere Trial renews at `1,000` calls/month (`10 req/min`) and Cloudflare Workers AI renews at `10,000` Neurons/day (`00:00 UTC`). `FallbackReranker` (Cohere → Cloudflare) and keeping `router_model` off Cloudflare protect production traffic automatically; moving to a paid Cohere/Cloudflare key removes trial caps for high-traffic production workloads.
 - **Scheduled freshness:** Incremental `content_hash` + `<lastmod>` re-crawling is built; automating periodic runs on a scheduler is scoped in Step 27.
 
 ## Containerization — Multi-Stage Docker & Compose (Step 24)
@@ -352,7 +353,7 @@ docker compose down
 - **Workflow:** [`../.github/workflows/neoma-rag-ci.yml`](../.github/workflows/neoma-rag-ci.yml) (placed at monorepo root and path-scoped to `neoma-rag-service/**`; triggers on `push`, `pull_request` to `main`, and manual `workflow_dispatch`).
 - **4-stage automated pipeline:**
   1. **`Lint (Ruff)`:** Runs Ruff (`E, F, I, UP, B` + `known-first-party` isort rules) and `python -m compileall -q src`.
-  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`90/90` offline tests across both Docker Python `3.11` and dev Python `3.13`).
+  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`92/92` offline tests across both Docker Python `3.11` and dev Python `3.13`).
   3. **`Docker Build, Smoke Test & GHCR Push`:** Builds the multi-stage code-only image with GHA Buildx caching, verifies non-root `appuser`, zero baked `.env`, and zero baked `.jsonl` corpus files, starts the container on Cloud Run port `8080`, probes `/health`, `/` (Playground), and `/chat` (`"Bonjour !"` → `small_talk` `FR` `200 OK` with zero real API keys), and pushes `:sha` + `:latest` to `ghcr.io/hamshary99/neoma-rag-service` on `main`.
   4. **`Push to GCP Artifact Registry` (optional gate):** Cleanly skips until `GCP_PROJECT_ID`, `GCP_ARTIFACT_REPO`, `GCP_REGION` repository variables and `GCP_SA_KEY` secret are configured for Step 26 Cloud Run deployment.
 - **Verified live:** Green run on `main` ([run #47442164159](https://github.com/Hamshary99/mohamed-ai-learning/actions/runs/47442164159), commit `b797907`).

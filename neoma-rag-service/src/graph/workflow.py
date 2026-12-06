@@ -128,10 +128,10 @@ def create_rag_graph(
     """Factory wiring All-in-Qdrant AdvancedRetriever, FallbackChat, FAST_ROUTER & Cache."""
     retriever = create_advanced_retriever(chunks_path=chunks_path, parents_path=parents_path)
     chat_model = create_chat_with_fallbacks()
-    # Dedicated utility chain: Cloudflare Mistral first (fast, reliable, independent of Gemini),
-    # falling back to FAST_ROUTER (OpenRouter free) and PRIMARY_CHAT (Gemini) only if needed.
+    # Utility chain: Gemini Flash Lite first so Cloudflare's 10,000 daily free Neurons stay
+    # reserved strictly for bge-m3 embeddings & emergency fallback (never starved by routing).
     router_model = create_chat_with_fallbacks(
-        roles=("FALLBACK_CHAT", "FAST_ROUTER", "PRIMARY_CHAT")
+        roles=("PRIMARY_CHAT", "FAST_ROUTER", "FALLBACK_CHAT")
     )
     cache = create_semantic_cache(
         client=retriever.client,

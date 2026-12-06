@@ -1,0 +1,103 @@
+# Render.com Free Docker Blueprint (Step 26 — zero credit card required)
+# Deploy via Render Dashboard -> New -> Web Service (or Blueprint) pointing at:
+#   Root Directory: neoma-rag-service
+#   Runtime: Docker (./Dockerfile, binds ${PORT:-8000} automatically)
+# Fill all `sync: false` secret values in Render Dashboard -> Environment.
+
+services:
+  - type: web
+    name: neoma-rag-service
+    runtime: docker
+    rootDir: neoma-rag-service
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      # Provider base URLs (non-secret)
+      - key: GEMINI_API_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta
+      - key: CLOUDFLARE_API_BASE_URL
+        value: https://api.cloudflare.com/client/v4
+      - key: OPENROUTER_API_BASE_URL
+        value: https://openrouter.ai/api/v1
+      - key: COHERE_API_BASE_URL
+        value: https://api.cohere.com/v2
+
+      # Chat & router LLMs
+      - key: PRIMARY_CHAT_PROVIDER
+        value: gemini
+      - key: PRIMARY_CHAT_MODEL
+        value: gemini-flash-lite-latest
+      - key: PRIMARY_CHAT_API_KEY
+        sync: false
+      - key: FALLBACK_CHAT_PROVIDER
+        value: cloudflare
+      - key: FALLBACK_CHAT_MODEL
+        value: "@cf/mistralai/mistral-small-3.1-24b-instruct"
+      - key: FAST_ROUTER_PROVIDER
+        value: openrouter
+      - key: FAST_ROUTER_MODEL
+        value: openrouter/free
+      - key: FAST_ROUTER_API_KEY
+        sync: false
+
+      # Embeddings (Cloudflare bge-m3 — 10,000 free Neurons/day renewing 00:00 UTC)
+      - key: EMBEDDING_PROVIDER
+        value: cloudflare
+      - key: EMBEDDING_MODEL
+        value: "@cf/baai/bge-m3"
+      - key: EMBEDDING_DIMENSIONS
+        value: "1024"
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+
+      # Reranker (Cohere rerank-v4.0-pro primary + Cloudflare silent automatic fallback)
+      - key: RERANKER_PROVIDER
+        value: cohere
+      - key: RERANKER_MODEL
+        value: rerank-v4.0-pro
+      - key: RERANKER_API_KEY
+        sync: false
+      - key: RERANKER_CANDIDATES
+        value: "15"
+      - key: FALLBACK_RERANKER_PROVIDER
+        value: cloudflare
+      - key: FALLBACK_RERANKER_MODEL
+        value: "@cf/baai/bge-reranker-base"
+
+      # All-in-Qdrant Cloud storage (chunks, sparse BM25, parents, semantic cache, corpus_version)
+      - key: QDRANT_CLUSTER_ENDPOINT
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: QDRANT_COLLECTION
+        value: neoma_knowledge_base
+      - key: QDRANT_PARENTS_COLLECTION
+        value: neoma_parents
+      - key: HYBRID_DENSE_WEIGHT
+        value: "0.65"
+      - key: HYBRID_BM25_WEIGHT
+        value: "0.35"
+      - key: SEMANTIC_CACHE_ENABLED
+        value: "true"
+      - key: SEMANTIC_CACHE_COLLECTION
+        value: neoma_query_cache
+      - key: SEMANTIC_CACHE_THRESHOLD
+        value: "0.94"
+      - key: SEMANTIC_CACHE_TTL_SECONDS
+        value: "604800"
+
+      # Observability (LangSmith — optional)
+      - key: LANGSMITH_TRACING
+        value: "true"
+      - key: LANGSMITH_ENDPOINT
+        value: https://api.smith.langchain.com
+      - key: LANGSMITH_API_KEY
+        sync: false
+      - key: LANGSMITH_PROJECT
+        value: neoma-rag-service
+      - key: LOG_LEVEL
+        value: INFO

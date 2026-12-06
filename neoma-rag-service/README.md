@@ -259,7 +259,7 @@ Configured in [`src/crawler/sources.yaml`](src/crawler/sources.yaml) from NEOMA'
   - [`src/api/routes.py`](src/api/routes.py) (**SRP / ISP**): Thin HTTP routes with zero retrieval logic (`GET /` live Test Playground at [`src/api/static/index.html`](src/api/static/index.html) with Markdown + toggleable FAQ / Multi-Part / **Arabic (5 Evals)** tabs + RTL support, `GET /health`, `POST /chat` supporting SSE `text/event-stream` and `stream=false` JSON, `GET /metrics/daily`).
   - [`src/api/main.py`](src/api/main.py): FastAPI app factory (`create_app()` + `uvicorn api.main:app`), launched locally via [`scripts/run_api.ps1`](scripts/run_api.ps1).
   - [`src/models/observability.py`](src/models/observability.py) (**Step 22**): LangSmith tracing config (`LANGSMITH_TRACING` + `LANGSMITH_API_KEY` + LangGraph `run_id`/metadata), per-stage JSONL request trace log (`data/logs/request_traces.jsonl`), and daily UTC token/latency aggregation (`summarize_daily_usage` + CLI `python -m models.observability`).
-  - [`scripts/check.py`](scripts/check.py) (**Step 23**): Single command running `[1/3] ruff check .` → `[2/3] pytest -q` (`92/92` unit tests including [`tests/test_api.py`](tests/test_api.py), [`tests/test_observability.py`](tests/test_observability.py), [`tests/conftest.py`](tests/conftest.py)) → `[3/3] eval.runner`.
+  - [`scripts/check.py`](scripts/check.py) (**Step 23**): Single command running `[1/3] ruff check .` → `[2/3] pytest -q` (`95/95` unit tests including [`tests/test_api.py`](tests/test_api.py), [`tests/test_observability.py`](tests/test_observability.py), [`tests/test_keepalive.py`](tests/test_keepalive.py), [`tests/conftest.py`](tests/conftest.py)) → `[3/3] eval.runner`.
 - **SSE streaming sequence (`POST /chat` with `stream=true`):**
   1. Emits `event: stage` as each LangGraph node finishes (`check_cache` → `classify_intent` → `retrieve` → `grade_relevance` → optional `expand_query` → `generate` / `refuse` / `small_talk`) with exact stage latency.
   2. Streams `event: token` incremental answer deltas (`{"delta": "..."}`).
@@ -277,10 +277,13 @@ curl -N -X POST http://127.0.0.1:8000/chat -H "Content-Type: application/json" -
 .\.venv\Scripts\python.exe -m models.observability
 curl http://127.0.0.1:8000/metrics/daily
 
-# Step 23 one-command quality gate (lint + 92 unit tests + evaluation)
+# Step 23 one-command quality gate (lint + 95 unit tests + evaluation)
 .\.venv\Scripts\python.exe scripts/check.py                # full 30-Q EN/FR eval
 .\.venv\Scripts\python.exe scripts/check.py --eval-limit 3 # fast 3-Q live smoke
-.\.venv\Scripts\python.exe scripts/check.py --skip-eval    # offline CI gate (ruff + 92 tests)
+.\.venv\Scripts\python.exe scripts/check.py --skip-eval    # offline CI gate (ruff + 95 tests)
+
+# Step 27 live Qdrant Cloud (& optional Render /health) keep-alive check
+.\.venv\Scripts\python.exe scripts/keepalive_qdrant.py
 
 # Multi-language Arabic evaluation (5 live LangGraph cases: 3 relevant, 1 small_talk, 1 OOS)
 .\.venv\Scripts\python.exe -m eval.runner --mode graph --questions eval/questions_arabic.csv --name arabic_multilang_v1
@@ -323,10 +326,21 @@ A concise summary of **why each model and pattern was chosen** (and what was int
 - **Why GraphRAG & Full BookRAG Were Intentionally Skipped:** Microsoft GraphRAG (Leiden community clustering + Map-Reduce) targets corpus-wide thematic audits across 500+ reports at high LLM ingestion cost. Our `241` NEOMA pages serve localized factual Q&A, where Hybrid + Parent-Child + Metadata Filters + Reranker + LangGraph CRAG already achieved **`30/30 (100.0%)` Answer OK** with `0` hallucinations. We borrowed BookRAG's high-ROI structural idea (heading hierarchy + atomic tables + metadata pre-filtering) at `0` LLM indexing cost.
 - **Why Layered SOLID FastAPI (`schemas` / `dependencies` / `routes` / `main`):** Clean Dependency Inversion (`RAGServiceProtocol` via `Depends()`) lets tests swap in offline fakes cleanly while avoiding pass-through controller boilerplate for a 3-endpoint microservice.
 
-### 3. Known Limits & Future Upgrades
+### 3. Known Limits & Monthly Cost Estimate
 
 - **Free-tier rate & quota ceilings:** Cohere Trial renews at `1,000` calls/month (`10 req/min`) and Cloudflare Workers AI renews at `10,000` Neurons/day (`00:00 UTC`). `FallbackReranker` (Cohere → Cloudflare) and keeping `router_model` off Cloudflare protect production traffic automatically; moving to a paid Cohere/Cloudflare key removes trial caps for high-traffic production workloads.
-- **Scheduled freshness:** Incremental `content_hash` + `<lastmod>` re-crawling is built; automating periodic runs on a scheduler is scoped in Step 27.
+- **Render Free cold start:** Render Free Docker web services spin down after `15` minutes of inactivity (`~30–50s` cold start on first wake).
+
+| Component | Current Free-Tier Setup | Current Cost | Estimated Cost at `10,000` Queries / Month |
+| :--- | :--- | :---: | :---: |
+| **Hosting** | Render Free Docker Web Service (`512 MB` RAM, zero PyTorch) | **\$0 / mo** | `~$7 / mo` (Render Starter, always-on) |
+| **Vector DB & Cache** | Qdrant Cloud Free Tier (`1 GB`, ~`40 MB` used for chunks + BM25 + parents + cache) | **\$0 / mo** | **\$0 / mo** *(fits easily in `1 GB`)* |
+| **Embeddings** | Cloudflare `@cf/baai/bge-m3` (`10,000` free Neurons/day ≈ `~1M` queries/day) | **\$0 / mo** | **\$0 / mo** |
+| **Reranker** | Cohere `rerank-v4.0-pro` (`1,000` free calls/mo) → Cloudflare fallback | **\$0 / mo** | `~$20 / mo` (`$2 / 1k` searches) or **\$0** on CF fallback |
+| **Chat & CRAG LLM** | Gemini `gemini-flash-lite-latest` → OpenRouter / Cloudflare Mistral fallback | **\$0 / mo** | `~$2–4 / mo` *(with semantic cache & CRAG Tier-1 gate)* |
+| **CI/CD & Cron** | GitHub Actions (CI + every-4-days keep-alive + weekly incremental re-crawl) | **\$0 / mo** | **\$0 / mo** |
+| **Observability** | LangSmith Free (`5,000` traces/mo) + local JSONL daily token rollups | **\$0 / mo** | **\$0 / mo** *(or `~$10–20` if tracing 100%)* |
+| **Total** | **Full multilingual Agentic RAG stack (zero credit card)** | **\$0 / mo** | **`~$9–31 / mo`** *(depending on paid reranker vs. CF)* |
 
 ## Containerization — Multi-Stage Docker & Compose (Step 24)
 
@@ -353,7 +367,32 @@ docker compose down
 - **Workflow:** [`../.github/workflows/neoma-rag-ci.yml`](../.github/workflows/neoma-rag-ci.yml) (placed at monorepo root and path-scoped to `neoma-rag-service/**`; triggers on `push`, `pull_request` to `main`, and manual `workflow_dispatch`).
 - **4-stage automated pipeline:**
   1. **`Lint (Ruff)`:** Runs Ruff (`E, F, I, UP, B` + `known-first-party` isort rules) and `python -m compileall -q src`.
-  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`92/92` offline tests across both Docker Python `3.11` and dev Python `3.13`).
+  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`95/95` offline tests across both Docker Python `3.11` and dev Python `3.13`).
   3. **`Docker Build, Smoke Test & GHCR Push`:** Builds the multi-stage code-only image with GHA Buildx caching, verifies non-root `appuser`, zero baked `.env`, and zero baked `.jsonl` corpus files, starts the container on Cloud Run port `8080`, probes `/health`, `/` (Playground), and `/chat` (`"Bonjour !"` → `small_talk` `FR` `200 OK` with zero real API keys), and pushes `:sha` + `:latest` to `ghcr.io/hamshary99/neoma-rag-service` on `main`.
-  4. **`Push to GCP Artifact Registry` (optional gate):** Cleanly skips until `GCP_PROJECT_ID`, `GCP_ARTIFACT_REPO`, `GCP_REGION` repository variables and `GCP_SA_KEY` secret are configured for Step 26 Cloud Run deployment.
-- **Verified live:** Green run on `main` ([run #47442164159](https://github.com/Hamshary99/mohamed-ai-learning/actions/runs/47442164159), commit `b797907`).
+  4. **`Push to GCP Artifact Registry` (optional gate):** Cleanly skips until `GCP_PROJECT_ID`, `GCP_ARTIFACT_REPO`, `GCP_REGION` repository variables and `GCP_SA_KEY` secret are configured.
+- **Verified live:** Green run on `main` ([run #47712888163](https://github.com/Hamshary99/mohamed-ai-learning/actions/runs/47712888163), commit `eb2034f`).
+
+## Deployment — Render Free Docker Web Service (Step 26)
+
+- **Blueprint:** [`render.yaml`](render.yaml) (zero credit card required; `512 MB` RAM fits our `~100 MB` RAM zero-PyTorch container cleanly).
+- **2-minute deploy steps:**
+  1. Sign in to [render.com](https://render.com) with GitHub → **New → Web Service** (or **New → Blueprint** pointing at `neoma-rag-service/render.yaml`).
+  2. Set **Root Directory** = `neoma-rag-service`, **Runtime** = `Docker` (`./Dockerfile`), **Instance Type** = `Free`, **Health Check Path** = `/health`.
+  3. Paste the secret environment variables from your local `.env` into **Render → Environment** (`PRIMARY_CHAT_API_KEY`, `FAST_ROUTER_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `RERANKER_API_KEY`, `QDRANT_CLUSTER_ENDPOINT`, `QDRANT_API_KEY`, and optional `LANGSMITH_API_KEY`). All non-secret config vars are pre-declared in [`render.yaml`](render.yaml).
+  4. Click **Deploy** and verify `https://<your-service>.onrender.com/health` and the live Test Playground at `/`.
+  5. *(Optional)* Add `RENDER_SERVICE_URL` as a GitHub Repository Variable so the scheduled keep-alive workflow below also verifies your live Render `/health` endpoint.
+
+## Scheduled Keep-Alive & Weekly Incremental Re-Crawl (Step 27)
+
+- **Files:** [`../.github/workflows/neoma-rag-schedule.yml`](../.github/workflows/neoma-rag-schedule.yml), [`scripts/keepalive_qdrant.py`](scripts/keepalive_qdrant.py), [`tests/test_keepalive.py`](tests/test_keepalive.py).
+- **3 triggers in one GitHub Actions workflow (zero cost, zero Docker rebuild):**
+  1. **Keep-Alive Cron (`0 9 */4 * *` — every 4 days at 09:00 UTC):** Runs `scripts/keepalive_qdrant.py` to keep Qdrant Cloud Free Tier awake (`get_collections` + exact counts + live `corpus_version` read) and optionally pings `RENDER_SERVICE_URL/health`.
+  2. **Weekly Incremental Re-Crawl Cron (`0 3 * * 0` — every Sunday at 03:00 UTC):** Restores cached `data/raw` via `actions/cache@v4`, refreshes the NEOMA sitemap & public PDFs (skipping unchanged `<lastmod>` pages), cleans/chunks into `parents.jsonl` + `chunks.jsonl`, and calls `python -m ingestion.indexer` (`sync_corpus_to_qdrant`) to embed **only changed chunks** and publish a new `corpus_version` (auto-invalidating stale semantic cache entries live).
+  3. **Manual GitHub Re-Crawl Trigger (`workflow_dispatch`):** Open **GitHub → Actions → `NEOMA RAG Scheduled Maintenance` → Run workflow** and pick:
+     - `mode`: `recrawl` (default), `keepalive`, or `both`
+     - `max_pages`: blank for full incremental crawl, or e.g. `5` for a quick smoke test
+     - `prune_stale`: `false` (default) or `true` to prune removed NEOMA URLs on a full crawl
+- **Required GitHub Repository Secrets (Settings → Secrets and variables → Actions):**
+  - **Keep-alive:** `QDRANT_CLUSTER_ENDPOINT`, `QDRANT_API_KEY` *(plus optional Variable `RENDER_SERVICE_URL`)*
+  - **Weekly / manual re-crawl:** the 2 Qdrant secrets above + `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`
+  - *(If secrets aren't configured yet, jobs skip cleanly with a warning instead of failing.)*

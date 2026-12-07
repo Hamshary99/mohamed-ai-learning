@@ -42,7 +42,7 @@ Built with **FastAPI (SSE streaming)**, **LangGraph (2-tier CRAG)**, **All-in-Qd
 
 ### 5. DevOps, CI/CD & Automated Corpus Freshness
 - **Code-Only Zero-PyTorch Docker Image:** Multi-stage `python:3.11-slim` build running as non-root `appuser` (`~115 MB` compressed, binds `${PORT:-8000}`).
-- **GitHub Actions CI/CD ([`neoma-rag-ci.yml`](../.github/workflows/neoma-rag-ci.yml)):** Automated Ruff linting, Python `3.11` & `3.13` unit test matrix (`101/101` offline tests), Docker build + live container smoke test (`/health`, `/`, `/chat`), and GHCR image push.
+- **GitHub Actions CI/CD ([`neoma-rag-ci.yml`](../.github/workflows/neoma-rag-ci.yml)):** Automated Ruff linting, Python `3.11` & `3.13` unit test matrix (`102/102` offline tests), Docker build + live container smoke test (`/health`, `/`, `/chat`), and GHCR image push.
 - **Scheduled Keep-Alive & Incremental Re-Crawl ([`neoma-rag-schedule.yml`](../.github/workflows/neoma-rag-schedule.yml)):**
   - Every 4 days (`0 9 */4 * *`): Qdrant Cloud Free Tier keep-alive + optional Render `/health` ping via [`scripts/keepalive_qdrant.py`](scripts/keepalive_qdrant.py).
   - Weekly Sunday (`0 3 * * 0`): Incremental sitemap/PDF re-crawl (`<lastmod>` + `content_hash` skip via `actions/cache@v4`) + All-in-Qdrant sync with zero Docker rebuild.
@@ -114,7 +114,7 @@ curl -X POST http://127.0.0.1:8000/chat `
 
 ### Tests, Evaluations & Maintenance Commands
 ```powershell
-# Unified offline quality gate (Ruff lint + 101 unit tests)
+# Unified offline quality gate (Ruff lint + 102 unit tests)
 .\.venv\Scripts\python.exe scripts/check.py --skip-eval
 
 # Live evaluations (Gold 30-Q EN/FR, Arabic 5-Q, Blind 50-Q Test A/B, Red-Team 6-attack)

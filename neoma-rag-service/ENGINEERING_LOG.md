@@ -261,7 +261,7 @@ Configured in [`src/crawler/sources.yaml`](src/crawler/sources.yaml) from NEOMA'
   - [`src/api/routes.py`](src/api/routes.py) (**SRP / ISP**): Thin HTTP routes with zero retrieval logic (`GET /` live Test Playground at [`src/api/static/index.html`](src/api/static/index.html) with Markdown + toggleable FAQ / Multi-Part / **Arabic (5 Evals)** tabs + RTL support, `GET /health`, `POST /chat` supporting SSE `text/event-stream` and `stream=false` JSON, `GET /metrics/daily`).
   - [`src/api/main.py`](src/api/main.py): FastAPI app factory (`create_app()` + `uvicorn api.main:app`), launched locally via [`scripts/run_api.ps1`](scripts/run_api.ps1).
   - [`src/models/observability.py`](src/models/observability.py) (**Step 22**): LangSmith tracing config (`LANGSMITH_TRACING` + `LANGSMITH_API_KEY` + LangGraph `run_id`/metadata), per-stage JSONL request trace log (`data/logs/request_traces.jsonl`), and daily UTC token/latency aggregation (`summarize_daily_usage` + CLI `python -m models.observability`).
-  - [`scripts/check.py`](scripts/check.py) (**Step 23**): Single command running `[1/3] ruff check .` → `[2/3] pytest -q` (`95/95` unit tests including [`tests/test_api.py`](tests/test_api.py), [`tests/test_observability.py`](tests/test_observability.py), [`tests/test_keepalive.py`](tests/test_keepalive.py), [`tests/conftest.py`](tests/conftest.py)) → `[3/3] eval.runner`.
+  - [`scripts/check.py`](scripts/check.py) (**Step 23**): Single command running `[1/3] ruff check .` → `[2/3] pytest -q` (`102/102` unit tests including [`tests/test_api.py`](tests/test_api.py), [`tests/test_observability.py`](tests/test_observability.py), [`tests/test_keepalive.py`](tests/test_keepalive.py), [`tests/test_memory.py`](tests/test_memory.py), [`tests/conftest.py`](tests/conftest.py)) → `[3/3] eval.runner`.
 - **SSE streaming sequence (`POST /chat` with `stream=true`):**
   1. Emits `event: stage` as each LangGraph node finishes (`check_cache` → `classify_intent` → `retrieve` → `grade_relevance` → optional `expand_query` → `generate` / `refuse` / `small_talk`) with exact stage latency.
   2. Streams `event: token` incremental answer deltas (`{"delta": "..."}`).
@@ -279,10 +279,10 @@ curl -N -X POST http://127.0.0.1:8000/chat -H "Content-Type: application/json" -
 .\.venv\Scripts\python.exe -m models.observability
 curl http://127.0.0.1:8000/metrics/daily
 
-# Step 23 one-command quality gate (lint + 95 unit tests + evaluation)
+# Step 23 one-command quality gate (lint + 102 unit tests + evaluation)
 .\.venv\Scripts\python.exe scripts/check.py                # full 30-Q EN/FR eval
 .\.venv\Scripts\python.exe scripts/check.py --eval-limit 3 # fast 3-Q live smoke
-.\.venv\Scripts\python.exe scripts/check.py --skip-eval    # offline CI gate (ruff + 95 tests)
+.\.venv\Scripts\python.exe scripts/check.py --skip-eval    # offline CI gate (ruff + 102 tests)
 
 # Step 27 live Qdrant Cloud (& optional Render /health) keep-alive check
 .\.venv\Scripts\python.exe scripts/keepalive_qdrant.py
@@ -369,7 +369,7 @@ docker compose down
 - **Workflow:** [`../.github/workflows/neoma-rag-ci.yml`](../.github/workflows/neoma-rag-ci.yml) (placed at monorepo root and path-scoped to `neoma-rag-service/**`; triggers on `push`, `pull_request` to `main`, and manual `workflow_dispatch`).
 - **4-stage automated pipeline:**
   1. **`Lint (Ruff)`:** Runs Ruff (`E, F, I, UP, B` + `known-first-party` isort rules) and `python -m compileall -q src`.
-  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`95/95` offline tests across both Docker Python `3.11` and dev Python `3.13`).
+  2. **`Unit Tests (Py 3.11 & 3.13 matrix)`:** Runs `python scripts/check.py --skip-eval` (`102/102` offline tests across both Docker Python `3.11` and dev Python `3.13`).
   3. **`Docker Build, Smoke Test & GHCR Push`:** Builds the multi-stage code-only image with GHA Buildx caching, verifies non-root `appuser`, zero baked `.env`, and zero baked `.jsonl` corpus files, starts the container on Cloud Run port `8080`, probes `/health`, `/` (Playground), and `/chat` (`"Bonjour !"` → `small_talk` `FR` `200 OK` with zero real API keys), and pushes `:sha` + `:latest` to `ghcr.io/hamshary99/neoma-rag-service` on `main`.
   4. **`Push to GCP Artifact Registry` (optional gate):** Cleanly skips until `GCP_PROJECT_ID`, `GCP_ARTIFACT_REPO`, `GCP_REGION` repository variables and `GCP_SA_KEY` secret are configured.
 - **Verified live:** Green run on `main` ([run #47712888163](https://github.com/Hamshary99/mohamed-ai-learning/actions/runs/47712888163), commit `eb2034f`).
@@ -398,3 +398,33 @@ docker compose down
   - **Keep-alive:** `QDRANT_CLUSTER_ENDPOINT`, `QDRANT_API_KEY` *(plus optional Variable `RENDER_SERVICE_URL`)*
   - **Weekly / manual re-crawl:** the 2 Qdrant secrets above + `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`
   - *(If secrets aren't configured yet, jobs skip cleanly with a warning instead of failing.)*
+
+## Multi-Turn Conversation Memory & Zero-Downtime Embedding Fallback
+
+- **Files:** [`src/graph/memory.py`](src/graph/memory.py) (`SessionStore` Protocol + `InMemorySessionStore`), [`src/graph/nodes.py`](src/graph/nodes.py) (`contextualize_question`, `embed_degraded` BM25 fallback, `raw_question` language lock), [`src/graph/workflow.py`](src/graph/workflow.py) (conditional `START` entry), [`src/retrieval/hybrid.py`](src/retrieval/hybrid.py), [`src/retrieval/advanced.py`](src/retrieval/advanced.py), [`src/models/embeddings.py`](src/models/embeddings.py), [`src/api/routes.py`](src/api/routes.py) (`DELETE /sessions/{session_id}`), [`src/api/static/index.html`](src/api/static/index.html), [`tests/test_memory.py`](tests/test_memory.py).
+
+### 1. Where Conversations Are Saved — and Why
+We intentionally used a **two-layer, zero-infrastructure storage strategy** instead of provisioning a PostgreSQL or Redis server for Render Free:
+
+1. **Server RAM (`InMemorySessionStore` behind `SessionStore` Protocol):**
+   - Stores bounded recent `(user, assistant)` turns per `session_id` (`max_sessions=500` LRU, `max_turns=6`, `ttl_seconds=3600`, `600`-char cap → `< 2 MB` RAM on Render Free's `512 MB` container).
+   - Gives stateful multi-turn memory to direct API/`curl` callers (`POST /chat` with `session_id` + `DELETE /sessions/{session_id}`).
+   - Direct prompt-injection turns are never persisted to session history so attackers cannot poison subsequent turns.
+2. **Browser Client Memory (`chatHistory` in Playground UI):**
+   - The Web Playground tracks the active conversation (`chatHistory`, up to 6 turns) and sends both `session_id` and `history` on every `POST /chat` (with a **New Chat** button to reset both browser and server state).
+   - **Why this beats Redis/Postgres on Render Free:** Render Free containers spin down after 15 minutes of inactivity, and Render's free Postgres/Redis add-ons expire or wipe on free tiers. Passing recent client `history` means an open chat tab **seamlessly survives Render Free cold starts** with `\$0` cost and zero extra services, while the `SessionStore` Protocol keeps Redis/Postgres a 1-class drop-in later.
+
+### 2. Coreference Rewriting & Live Language-Lock Fix
+- **Conditional zero-overhead entry:** `START` routes directly to `check_cache` on Turn 1 (`0 ms`, `0` tokens); on Turn 2+ (`chat_history` non-empty), `contextualize_question` runs **before `check_cache`** so resolved follow-ups (e.g., `"What about its Paris campus?"` → `"What about the Paris campus for the NEOMA Global BBA?"`) benefit from semantic cache hits and explicit per-turn CRAG grounding.
+- **Live 5-turn test catch (fixed):** Asking `"And which campuses offer it?"` (English) after an Arabic PGE turn rewrote to `"Which NEOMA campuses offer the Programme Grande École (PGE)?"` — the accented French proper noun `École` initially triggered French language detection. Locking `detect_query_language()` strictly to **`raw_question`** fixed it (`test_language_lock_uses_raw_question_when_rewrite_contains_french_program_name`).
+
+### 3. Zero-Downtime Embedding Fallback (BM25 + Cohere Rerank)
+- Cloudflare Workers AI's Free Tier exhibits a sticky ~24-hour lockout on `HTTP 429 (code 4006)` once `10,000` daily Neurons are exhausted.
+- `CloudflareEmbeddings` now **fast-fails in `< 200 ms`** on `code 4006` (no pointless 14s retry sleep), `check_cache` sets `embed_degraded=True` and skips cache safely, and `HybridRetriever` / `AdvancedRetriever` seamlessly degrade to **Qdrant Sparse BM25 (`0.70 * bm25_norm`) + Cohere `rerank-v4.0-pro`**.
+- **Verified live at `0` Cloudflare Neurons:** Both Arabic `AR03` CAF housing and a 5-turn live PGE/CROUS conversation (`Level 4 → Level 7 → full fee → campuses → 2029/2030 CRAG refusal`) completed cleanly in `5.5–11.0s` with exact PDF citations and `0` hallucinations.
+
+### 4. Planned Next Upgrades (Beyond Current Scope)
+1. **Browser `sessionStorage`/`localStorage` + Distributed `SessionStore` (Upstash Redis or Postgres):** Survive browser F5 reloads locally, and swap `InMemorySessionStore` for Redis/Postgres behind `SessionStore` Protocol if scaling to multiple backend replicas or logged-in cross-device chat history.
+2. **Paid Multilingual Embeddings + Reranker:** Move off Cohere Trial (`1,000` calls/mo) and Cloudflare free caps onto paid `Cohere embed-v4.0` + `rerank-v4.0-pro` (already validated at `98%` human-verified accuracy / `100%` FR & AR on unseen Test B).
+3. **Vision / OCR PDF Ingestion:** Add OCR/Vision parsing for scanned brochures currently skipped by PyMuPDF.
+4. **Production Hardening:** Always-on hosting (no 15-min cold start), API auth + per-IP rate limiting, and thumbs-up/down feedback synced to LangSmith CI eval datasets.

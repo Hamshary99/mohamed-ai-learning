@@ -607,3 +607,56 @@ def test_crag_preserves_deep_matched_child_and_explicit_neoma_never_oos() -> Non
     )
     assert inj["intent"] == "out_of_scope"
     assert inj["sources"] == []
+
+
+def test_graph_degrades_cleanly_to_bm25_when_embedder_raises_429() -> None:
+    """When embedder hits Cloudflare HTTP 429, graph skips cache & answers via BM25 + reranker."""
+    caf_chunk = _make_chunk(
+        "caf-1",
+        score=0.84,
+        text="International students can apply for CAF housing allowance online at caf.fr.",
+        url="https://neoma-bs.com/welcome-to-neoma/steps/step-7-settling-in/step-7-5-housing-allowance",
+    )
+
+    class _DeadEmbedder(FakeEmbedder):
+        def embed_query(self, text: str) -> list[float]:
+            self.query_calls += 1
+            raise RuntimeError("Cloudflare HTTP 429: code 4006 daily free allocation")
+
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            raise AssertionError("Should not retry batch embed once embed_degraded=True")
+
+    retriever = FakeRetriever(pass1_chunks=[], pass2_chunks=[caf_chunk])
+    retriever.embedder = _DeadEmbedder()
+    router = FakeChat(
+        responses=[
+            '{"intent":"neoma_question","lang_name":"Arabic",'
+            '"en_query":"CAF housing allowance international student NEOMA",'
+            '"fr_query":"aide au logement CAF étudiant international NEOMA"}'
+        ]
+    )
+    chat = FakeChat(
+        responses=[
+            "يمكن للطلاب الدوليين التقديم على مساعدة السكن CAF عبر caf.fr.\n"
+            "Sources: https://neoma-bs.com/welcome-to-neoma/steps/step-7-settling-in/step-7-5-housing-allowance"
+        ]
+    )
+    graph = build_rag_graph(
+        retriever=retriever,  # type: ignore[arg-type]
+        chat_model=chat,  # type: ignore[arg-type]
+        router_model=router,  # type: ignore[arg-type]
+        cache=_memory_cache(),
+    )
+
+    out = graph.invoke(
+        {"question": "كيف أطلب مساعدة السكن CAF في فرنسا كطالب دولي في نيوما؟", "top_k": 5}
+    )
+    assert out["embed_degraded"] is True
+    assert out["cache_hit"] is False
+    assert out["lang"] == "AR"
+    assert retriever.embedder.query_calls == 1
+    assert len(retriever.hybrid.calls) == 2
+    assert "caf.fr" in out["answer"]
+    assert out["sources"] == [
+        "https://neoma-bs.com/welcome-to-neoma/steps/step-7-settling-in/step-7-5-housing-allowance"
+    ]

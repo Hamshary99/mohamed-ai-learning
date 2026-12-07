@@ -25,6 +25,7 @@ Built with **FastAPI (SSE streaming)**, **LangGraph (2-tier CRAG)**, **All-in-Qd
 - **Single Source of Truth in Qdrant Cloud:** Dense embeddings (`@cf/baai/bge-m3`, `1024d` Cosine; `Cohere embed-v4.0` also supported), Okapi BM25 sparse vectors (`Modifier.IDF`, zero PyTorch), `2,410` parent sections (`neoma_parents`), strict semantic cache (`neoma_query_cache`), and live `corpus_version` all live in Qdrant Cloud — **zero corpus files baked into Docker**.
 - **Metadata Filtering & Parent-Child Expansion:** Searches small `~186`-token breadcrumb child chunks (`0.65` dense + `0.35` BM25 + Qdrant `lang`/`campus`/`academic_year` filter pass) and expands hits to complete parent sections so multi-row PDF fee and CROUS tables stay intact.
 - **Multilingual Cross-Encoder + Resilient Fallback:** Reranks top-15 candidates using **Cohere `rerank-v4.0-pro`** (`title — section + chunk`, 100+ languages) wrapped in `FallbackReranker`, silently failing over to **Cloudflare `@cf/baai/bge-reranker-base`** if Trial rate/monthly limits or outages occur.
+- **Zero-Downtime Embedding Degradation (BM25 + Cohere Fallback):** Fast-fails on Cloudflare daily-quota lock (`code 4006`) in `< 200 ms` and degrades cleanly to **Qdrant Sparse BM25 + Cohere `rerank-v4.0-pro`** (skipping cache without crashing), so even Arabic and multi-turn queries stay live during an embedding outage.
 
 ### 3. Agentic LangGraph Router, Multi-Turn Memory, 2-Tier CRAG & Semantic Cache
 - **Multi-Turn Conversation Memory & Coreference Rewriting:** Conditional `contextualize_question` node runs *before* `check_cache` when prior turns exist (`0` overhead on Turn 1). Resolves follow-up pronouns and ellipsis in the user's exact language (e.g., `"What about its Paris campus?"` → `"Does the NEOMA Global BBA have a Paris campus?"`) so follow-ups benefit from both semantic cache hits and explicit per-turn CRAG grounding. Backed by a thread-safe LRU + TTL `InMemorySessionStore` (behind a swappable `SessionStore` Protocol) plus optional client-supplied `history` (cold-start resilient on Render Free) and `DELETE /sessions/{session_id}`.
@@ -41,7 +42,7 @@ Built with **FastAPI (SSE streaming)**, **LangGraph (2-tier CRAG)**, **All-in-Qd
 
 ### 5. DevOps, CI/CD & Automated Corpus Freshness
 - **Code-Only Zero-PyTorch Docker Image:** Multi-stage `python:3.11-slim` build running as non-root `appuser` (`~115 MB` compressed, binds `${PORT:-8000}`).
-- **GitHub Actions CI/CD ([`neoma-rag-ci.yml`](../.github/workflows/neoma-rag-ci.yml)):** Automated Ruff linting, Python `3.11` & `3.13` unit test matrix (`99/99` offline tests), Docker build + live container smoke test (`/health`, `/`, `/chat`), and GHCR image push.
+- **GitHub Actions CI/CD ([`neoma-rag-ci.yml`](../.github/workflows/neoma-rag-ci.yml)):** Automated Ruff linting, Python `3.11` & `3.13` unit test matrix (`101/101` offline tests), Docker build + live container smoke test (`/health`, `/`, `/chat`), and GHCR image push.
 - **Scheduled Keep-Alive & Incremental Re-Crawl ([`neoma-rag-schedule.yml`](../.github/workflows/neoma-rag-schedule.yml)):**
   - Every 4 days (`0 9 */4 * *`): Qdrant Cloud Free Tier keep-alive + optional Render `/health` ping via [`scripts/keepalive_qdrant.py`](scripts/keepalive_qdrant.py).
   - Weekly Sunday (`0 3 * * 0`): Incremental sitemap/PDF re-crawl (`<lastmod>` + `content_hash` skip via `actions/cache@v4`) + All-in-Qdrant sync with zero Docker rebuild.
@@ -113,7 +114,7 @@ curl -X POST http://127.0.0.1:8000/chat `
 
 ### Tests, Evaluations & Maintenance Commands
 ```powershell
-# Unified offline quality gate (Ruff lint + 99 unit tests)
+# Unified offline quality gate (Ruff lint + 101 unit tests)
 .\.venv\Scripts\python.exe scripts/check.py --skip-eval
 
 # Live evaluations (Gold 30-Q EN/FR, Arabic 5-Q, Blind 50-Q Test A/B, Red-Team 6-attack)

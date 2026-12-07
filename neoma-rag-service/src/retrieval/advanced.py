@@ -12,11 +12,13 @@ Pipeline:
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import time
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
 from qdrant_client import QdrantClient
 
@@ -198,13 +200,17 @@ class AdvancedRetriever:
             top_k=self.rerank_candidates,
         )
 
-        # 2. Gather metadata-filtered Qdrant candidates not already in hybrid_trace.
+        # 2. Gather metadata-filtered Qdrant dense candidates (skipped when embedder is degraded).
         hybrid_parent_keys = {ch.parent_id or ch.chunk_id for ch in hybrid_trace.results}
-        filtered_hits = self._filtered_qdrant_candidates(
-            query_vector,
-            filters,
-            limit=max(8, top_k * 2),
-            exclude_parent_ids=hybrid_parent_keys,
+        filtered_hits = (
+            self._filtered_qdrant_candidates(
+                query_vector,
+                filters,
+                limit=max(8, top_k * 2),
+                exclude_parent_ids=hybrid_parent_keys,
+            )
+            if query_vector
+            else []
         )
 
         # 3. Merge both pools and deduplicate by parent_id up to rerank_candidates.
@@ -248,9 +254,15 @@ class AdvancedRetriever:
         )
 
     def retrieve_with_trace(self, query: str, top_k: int = 5) -> RetrievalTrace:
-        """Embed the query and run retrieve_from_vector(), returning full stage timings."""
+        """Embed the query (falling back to BM25+rerank on error) and return full trace."""
         t0 = time.perf_counter()
-        query_vector = self.embed_query(query)
+        try:
+            query_vector = self.embed_query(query)
+        except (RuntimeError, httpx.HTTPError) as exc:
+            logging.getLogger(__name__).warning(
+                "Embedder unavailable (%s); degrading cleanly to BM25 + reranker.", exc
+            )
+            query_vector = []
         embed_ms = (time.perf_counter() - t0) * 1000.0
         return self.retrieve_from_vector(query, query_vector, embed_ms, top_k=top_k)
 

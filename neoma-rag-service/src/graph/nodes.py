@@ -9,11 +9,14 @@ Architecture:
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 import unicodedata
 from collections.abc import Callable
 from typing import Any
+
+import httpx
 
 from graph.state import IntentType, RAGState
 from models.chat import ChatModel, ChatProviderError
@@ -304,8 +307,17 @@ class GraphNodes:
                 "stage_timings_ms": timings,
             }
 
-        query_vector = self.retriever.embed_query(question)
-        if use_cache and self.cache is not None:
+        embed_degraded = False
+        try:
+            query_vector = self.retriever.embed_query(question)
+        except (RuntimeError, httpx.HTTPError) as exc:
+            logging.getLogger(__name__).warning(
+                "Embedding failed in check_cache (%s); degrading to BM25 + reranker.", exc
+            )
+            query_vector = []
+            embed_degraded = True
+
+        if use_cache and self.cache is not None and query_vector:
             cached = self.cache.lookup(
                 question,
                 query_vector,
@@ -337,6 +349,7 @@ class GraphNodes:
         return {
             "lang": lang,
             "query_vector": query_vector,
+            "embed_degraded": embed_degraded,
             "cache_hit": False,
             "retry_count": 0,
             "route_trace": trace,
@@ -449,10 +462,33 @@ class GraphNodes:
         top_k = state.get("top_k", 5)
         expanded_queries = state.get("expanded_queries") or []
         translated_queries = state.get("translated_queries") or []
+        embed_degraded = bool(state.get("embed_degraded", False))
+
+        def _safe_batch_embed(texts: list[str]) -> list[list[float]]:
+            if embed_degraded:
+                return [[] for _ in texts]
+            embed_batch_q = getattr(
+                self.retriever.embedder, "embed_queries", self.retriever.embedder.embed_documents
+            )
+            try:
+                return embed_batch_q(texts)
+            except (RuntimeError, httpx.HTTPError) as exc:
+                logging.getLogger(__name__).warning(
+                    "Batch embedding failed in retrieve (%s); using BM25 + reranker.", exc
+                )
+                return [[] for _ in texts]
 
         if not expanded_queries and not translated_queries:
-            # Pass 1 (EN/FR): reuse the query_vector computed in check_cache (no duplicate embed).
-            q_vec = state.get("query_vector") or self.retriever.embed_query(question)
+            # Pass 1 (EN/FR): reuse query_vector from check_cache (or [] if degraded to BM25).
+            if embed_degraded:
+                q_vec: list[float] = []
+            else:
+                q_vec = state.get("query_vector") or []
+                if not q_vec:
+                    try:
+                        q_vec = self.retriever.embed_query(question)
+                    except (RuntimeError, httpx.HTTPError):
+                        q_vec = []
             ret_trace = self.retriever.retrieve_from_vector(
                 question, q_vec, embed_ms=0.0, top_k=top_k
             )
@@ -461,11 +497,8 @@ class GraphNodes:
             urls = ret_trace.unique_urls
         elif not expanded_queries and translated_queries:
             # Pass 1 (non-EN/FR, e.g. Arabic): search using the 1 EN + 1 FR translated queries
-            # so dense, BM25, and the EN-strong cross-encoder all operate at full precision.
-            embed_batch_q = getattr(
-                self.retriever.embedder, "embed_queries", self.retriever.embedder.embed_documents
-            )
-            vectors = embed_batch_q(translated_queries)
+            # so dense (or BM25 fallback) and the cross-encoder operate at full precision.
+            vectors = _safe_batch_embed(translated_queries)
             pool: list[RetrievedChunk] = []
             seen_parents: set[str] = set()
             per_query_k = max(top_k * 2, 8)
@@ -490,10 +523,7 @@ class GraphNodes:
         else:
             # Pass 2 (post-expansion): batch-embed 2 EN + 2 FR rewrites in one API call,
             # merge unique parents across rewrites, and rerank once against EN/original query.
-            embed_batch_q = getattr(
-                self.retriever.embedder, "embed_queries", self.retriever.embedder.embed_documents
-            )
-            vectors = embed_batch_q(expanded_queries)
+            vectors = _safe_batch_embed(expanded_queries)
             pool = list(state.get("retrieved_chunks") or [])
             seen_parents = {ch.parent_id or ch.chunk_id for ch in pool}
             for sub_q, sub_vec in zip(expanded_queries, vectors, strict=True):

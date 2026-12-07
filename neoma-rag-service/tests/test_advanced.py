@@ -288,3 +288,74 @@ def test_advanced_retriever_fixes_fr_en_twin_while_preserving_cross_lingual() ->
 
     xling_hits = adv.retrieve("Comment demander l'aide au logement CAF ?", top_k=2)
     assert xling_hits[0].url == "https://neoma-bs.com/welcome-to-neoma/step-7-5-housing-allowance"
+
+
+def test_advanced_retriever_degrades_to_bm25_plus_reranker_when_embedder_fails() -> None:
+    """When embedder raises Cloudflare HTTP 429, retriever falls back cleanly to BM25 + reranker."""
+    chunks = [
+        {
+            "chunk_id": "caf_c0",
+            "parent_id": "caf_p0",
+            "doc_url": "https://neoma-bs.com/welcome-to-neoma/step-7-5-housing-allowance",
+            "slice_id": "welcome_onboarding",
+            "source_type": "html",
+            "doc_type": "onboarding",
+            "lang": "en",
+            "title": "Housing allowance",
+            "section": "CAF",
+            "campus": [],
+            "program": None,
+            "academic_year": None,
+            "scraped_at": "2026-11-28T12:00:00+00:00",
+            "content_hash": "h3",
+            "breadcrumb": "[CAF EN]",
+            "text": "Apply online for CAF housing allowance within your first month.",
+            "token_count": 11,
+        },
+        {
+            "chunk_id": "other_c0",
+            "parent_id": "other_p0",
+            "doc_url": "https://neoma-bs.com/programmes/tema",
+            "slice_id": "programs",
+            "source_type": "html",
+            "doc_type": "program",
+            "lang": "en",
+            "title": "TEMA",
+            "section": "Overview",
+            "campus": ["Paris"],
+            "program": "TEMA",
+            "academic_year": None,
+            "scraped_at": "2026-11-28T12:00:00+00:00",
+            "content_hash": "h4",
+            "breadcrumb": "[TEMA EN]",
+            "text": "TEMA combines technology and management in Paris.",
+            "token_count": 8,
+        },
+    ]
+
+    class _QuotaDeadEmbedder:
+        provider = "cloudflare"
+        model_name = "@cf/baai/bge-m3"
+        dimensions = 4
+
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            raise RuntimeError("Cloudflare HTTP 429: daily free allocation of 10,000 neurons")
+
+        def embed_query(self, text: str) -> list[float]:
+            raise RuntimeError("Cloudflare HTTP 429: daily free allocation of 10,000 neurons")
+
+    client = QdrantClient(":memory:")
+    index_chunks(chunks, _TieEmbedder(), client, "neoma_bm25_fb", verbose=False)
+    adv = AdvancedRetriever(
+        client=client,
+        embedder=_QuotaDeadEmbedder(),
+        bm25_index=BM25Index(chunks),
+        parent_store=ParentStore({"caf_p0": "FULL CAF GUIDE: Apply online on caf.fr."}),
+        reranker=_TieReranker(),
+        collection_name="neoma_bm25_fb",
+    )
+
+    trace = adv.retrieve_with_trace("How do I apply for CAF housing allowance?", top_k=2)
+    assert trace.vector_dims == 0
+    assert trace.results[0].url == "https://neoma-bs.com/welcome-to-neoma/step-7-5-housing-allowance"
+    assert "caf.fr" in trace.results[0].context_text

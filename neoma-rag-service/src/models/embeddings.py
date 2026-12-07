@@ -86,7 +86,14 @@ class CloudflareEmbeddings:
         for attempt in range(self.max_retries):
             try:
                 resp = client.post(self._url, headers=headers, json={"text": batch})
-                if resp.status_code in {429, 500, 502, 503, 504} and attempt < self.max_retries - 1:
+                is_daily_quota = resp.status_code == 429 and (
+                    "4006" in resp.text or "daily free allocation" in resp.text.lower()
+                )
+                if (
+                    resp.status_code in {429, 500, 502, 503, 504}
+                    and not is_daily_quota
+                    and attempt < self.max_retries - 1
+                ):
                     wait_s = 2.0 ** (attempt + 1)
                     print(
                         f"  [cloudflare HTTP {resp.status_code}] retry in {wait_s:.0f}s...",

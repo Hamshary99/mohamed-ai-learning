@@ -122,14 +122,18 @@ class HybridRetriever:
         t_search = time.perf_counter()
         limit = max(self.candidate_k, top_k * 4)
 
-        # Branch A (Dense): semantic + cross-lingual candidates from Qdrant.
-        dense_points = self.client.query_points(
-            collection_name=self.collection_name,
-            query=query_vector,
-            using=DENSE_VECTOR_NAME,
-            limit=limit,
-            with_payload=True,
-        ).points
+        # Branch A (Dense): semantic + cross-lingual candidates from Qdrant (skipped if degraded).
+        dense_points = (
+            self.client.query_points(
+                collection_name=self.collection_name,
+                query=query_vector,
+                using=DENSE_VECTOR_NAME,
+                limit=limit,
+                with_payload=True,
+            ).points
+            if query_vector
+            else []
+        )
 
         # Branch B (Sparse BM25): exact-term & acronym candidates from Qdrant (or offline BM25).
         bm25_hits = self.bm25_index.search(query, limit=limit)
@@ -157,11 +161,16 @@ class HybridRetriever:
 
         fused_candidates: list[tuple[float, str]] = []
         for cid in payloads_by_id:
-            dense_score = max(0.0, dense_raw.get(cid, 0.0))
-            fused_score = (
-                self.dense_weight * dense_score
-                + self.bm25_weight * bm25_norm.get(cid, 0.0)
-            )
+            if query_vector:
+                dense_score = max(0.0, dense_raw.get(cid, 0.0))
+                fused_score = (
+                    self.dense_weight * dense_score
+                    + self.bm25_weight * bm25_norm.get(cid, 0.0)
+                )
+            else:
+                # Degraded BM25-only fallback (e.g. embedding quota exhausted): cap at 0.70 so
+                # final confidence relies on cross-encoder reranking or CRAG Tier-2 verification.
+                fused_score = 0.70 * bm25_norm.get(cid, 0.0)
             fused_candidates.append((fused_score, cid))
         fused_candidates.sort(key=lambda pair: pair[0], reverse=True)
 

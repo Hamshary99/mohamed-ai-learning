@@ -27,6 +27,7 @@ class RAGState(TypedDict, total=False):
     lang_name: str
     intent: IntentType
     query_vector: list[float]
+    embed_degraded: bool
     cache_hit: bool
 
     # Retrieval & CRAG loop

@@ -292,7 +292,8 @@ class GraphNodes:
         """Node 1: Detect language, embed question once, and check strict Qdrant semantic cache."""
         t0 = time.perf_counter()
         question = state["question"]
-        lang = (state.get("lang") or detect_query_language(question)).upper()
+        raw_question = state.get("raw_question") or question
+        lang = (state.get("lang") or detect_query_language(raw_question)).upper()
         use_cache = state.get("use_cache", True)
 
         # Short-circuit trivial greetings & explicit direct injections before embedding.
@@ -360,7 +361,8 @@ class GraphNodes:
         """Node 2: Route message via FAST_ROUTER; for non-EN/FR, also translate to 1 EN + 1 FR."""
         t0 = time.perf_counter()
         question = state["question"]
-        lang = (state.get("lang") or detect_query_language(question)).upper()
+        raw_question = state.get("raw_question") or question
+        lang = (state.get("lang") or detect_query_language(raw_question)).upper()
         lang_name = state.get("lang_name") or LANGUAGE_NAMES.get(lang, lang)
         translated_queries: list[str] = []
 

@@ -171,6 +171,52 @@ def test_topic_shift_and_injection_and_router_outage_in_contextualize() -> None:
     assert outage["question"] == "What about its Paris campus?"
 
 
+def test_language_lock_uses_raw_question_when_rewrite_contains_french_program_name() -> None:
+    """English follow-up rewritten with accented 'Programme Grande École' must keep lang='EN'."""
+    pge_chunk = _make_chunk(
+        "pge1",
+        score=0.88,
+        text="NEOMA Programme Grande École is offered on the Reims and Rouen campuses.",
+        url="https://neoma-bs.fr/formations/programme-grande-ecole",
+        lang="FR",
+    )
+    retriever = FakeRetriever(pass1_chunks=[pge_chunk])
+    router = FakeChat(
+        responses=[
+            '{"standalone_question": '
+            '"Which NEOMA campuses offer the Programme Grande École (PGE)?", '
+            '"rewritten": true}',
+            '{"intent": "neoma_question"}',
+        ]
+    )
+    chat = FakeChat(
+        responses=["NEOMA's Programme Grande École is offered in Reims and Rouen [Source 1]."]
+    )
+    graph = build_rag_graph(
+        retriever=retriever,  # type: ignore[arg-type]
+        chat_model=chat,  # type: ignore[arg-type]
+        router_model=router,  # type: ignore[arg-type]
+        cache=_memory_cache(),
+    )
+
+    out = graph.invoke(
+        {
+            "question": "And which campuses offer it?",
+            "top_k": 5,
+            "use_cache": False,
+            "chat_history": [
+                {"role": "user", "content": "Tell me about Programme Grande École."},
+                {"role": "assistant", "content": "PGE is NEOMA's flagship MiM degree."},
+            ],
+        }
+    )
+    assert out["lang"] == "EN"
+    assert out["rewritten_question"] == (
+        "Which NEOMA campuses offer the Programme Grande École (PGE)?"
+    )
+    assert "ENGLISH ONLY" in chat.calls[0][1]
+
+
 def test_fastapi_chat_persists_session_history_and_clears_via_delete(tmp_path: Path) -> None:
     """POST /chat persists turns by session_id, loads them on Turn 2, and DELETE clears them."""
     seen_histories: list[list[dict[str, str]]] = []

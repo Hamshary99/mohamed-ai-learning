@@ -1,5 +1,7 @@
 # NEOMA RAG Service
 
+> **Live Demo:** **[https://mohamed-ai-learning.onrender.com](https://mohamed-ai-learning.onrender.com)** *(Interactive Multilingual Playground `/` · OpenAPI Swagger [`/docs`](https://mohamed-ai-learning.onrender.com/docs) · Health [`/health`](https://mohamed-ai-learning.onrender.com/health) — note: Render Free cold-starts in ~30–50s after 15 min idle)*
+
 A production-oriented, multilingual (**English, French, Arabic**, and other languages) **Agentic RAG microservice** grounded strictly in official **NEOMA Business School** web pages (`neoma-bs.fr` / `neoma-bs.com`) and public PDFs (CROUS fee tables, student handbooks, onboarding guides).
 
 Built with **FastAPI (SSE streaming)**, **LangGraph (2-tier CRAG)**, **All-in-Qdrant Cloud** (dense + sparse BM25 + parent store + semantic cache), **Cohere `rerank-v4.0-pro`** (with automatic Cloudflare fallback), and a **zero-PyTorch, code-only Docker image** (`~115 MB` compressed).
@@ -84,8 +86,8 @@ Open:
 - **Swagger / OpenAPI Docs:** `http://127.0.0.1:8000/docs`
 - **Health & Daily Metrics:** `http://127.0.0.1:8000/health` and `http://127.0.0.1:8000/metrics/daily`
 
-### 4. Option C — Deploy Live on Render Free (Zero Credit Card)
-A ready-to-use Render Blueprint is included at [`render.yaml`](render.yaml):
+### 4. Option C — Deploy Live on Render Free (Zero Credit Card — Live!)
+A ready-to-use Render Blueprint is included at [`render.yaml`](render.yaml) (currently deployed live at **[https://mohamed-ai-learning.onrender.com](https://mohamed-ai-learning.onrender.com)**):
 1. Sign in to [render.com](https://render.com) with GitHub → **New → Web Service** (or **New → Blueprint**).
 2. Set **Root Directory** = `neoma-rag-service`, **Runtime** = `Docker` (`./Dockerfile`), **Instance Type** = `Free`, **Health Check Path** = `/health`.
 3. Add your secret env vars (`sync: false` keys in [`render.yaml`](render.yaml)) under **Render → Environment** and click **Deploy**.

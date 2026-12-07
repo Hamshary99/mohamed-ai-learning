@@ -374,8 +374,9 @@ docker compose down
   4. **`Push to GCP Artifact Registry` (optional gate):** Cleanly skips until `GCP_PROJECT_ID`, `GCP_ARTIFACT_REPO`, `GCP_REGION` repository variables and `GCP_SA_KEY` secret are configured.
 - **Verified live:** Green run on `main` ([run #47712888163](https://github.com/Hamshary99/mohamed-ai-learning/actions/runs/47712888163), commit `eb2034f`).
 
-## Deployment — Render Free Docker Web Service (Step 26)
+## Deployment — Render Free Docker Web Service (Step 26 — Live!)
 
+- **Live Public URL:** **[https://mohamed-ai-learning.onrender.com](https://mohamed-ai-learning.onrender.com)** (verified live end-to-end: `GET /health` `200 OK` with `langsmith.enabled=True`, `GET /` Playground UI `200 OK`, stateful 2-turn `POST /chat` coreference rewrite `EN` `200 OK`, and `DELETE /sessions/{id}` `200 OK` — zero secrets in repo or Docker image).
 - **Blueprint:** [`render.yaml`](render.yaml) (zero credit card required; `512 MB` RAM fits our `~100 MB` RAM zero-PyTorch container cleanly).
 - **2-minute deploy steps:**
   1. Sign in to [render.com](https://render.com) with GitHub → **New → Web Service** (or **New → Blueprint** pointing at `neoma-rag-service/render.yaml`).

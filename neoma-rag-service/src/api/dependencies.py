@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from api.schemas import ChatRequest, ChatResponse
+from graph.memory import InMemorySessionStore, SessionStore
 from graph.workflow import create_rag_graph
 from models.observability import (
     RequestTraceLogger,
@@ -27,6 +28,7 @@ from models.observability import (
     resolve_token_log_path,
     resolve_trace_log_path,
 )
+from retrieval.security import detect_direct_injection
 
 # Split answer into word-plus-whitespace tokens for smooth SSE token streaming.
 _TOKEN_SPLIT_RE = re.compile(r"\S+\s*")
@@ -54,6 +56,7 @@ def _state_to_response(
     question: str,
     state: dict[str, Any],
     total_ms: float,
+    session_id: str | None = None,
 ) -> ChatResponse:
     """Map final LangGraph RAGState dict into a validated ChatResponse schema."""
     timings = {
@@ -61,7 +64,9 @@ def _state_to_response(
     }
     return ChatResponse(
         trace_id=trace_id,
+        session_id=session_id,
         question=question,
+        rewritten_question=state.get("rewritten_question"),
         answer=str(state.get("answer", "")),
         sources=list(state.get("sources") or []),
         intent=str(state.get("intent", "neoma_question")),
@@ -91,13 +96,32 @@ class LangGraphRAGService:
         *,
         graph_factory: Callable[[], Any] = create_rag_graph,
         trace_logger: RequestTraceLogger | None = None,
+        session_store: SessionStore | None = None,
         token_delay_seconds: float = 0.0,
     ) -> None:
         self._graph_factory = graph_factory
         self._graph: Any | None = None
         self._init_lock = threading.Lock()
         self._trace_logger = trace_logger or RequestTraceLogger(resolve_trace_log_path())
+        self._session_store: SessionStore = session_store or InMemorySessionStore()
         self._token_delay_seconds = token_delay_seconds
+
+    def _resolve_history(self, request: ChatRequest) -> list[dict[str, str]]:
+        """Prefer explicit client history (cold-start resilient), else load by session_id."""
+        if request.history:
+            return [{"role": t.role, "content": t.content} for t in request.history[-8:]]
+        if request.session_id:
+            return self._session_store.get(request.session_id)
+        return []
+
+    def _record_session_turn(self, request: ChatRequest, answer: str) -> None:
+        """Persist completed safe turns to session_store (skip direct prompt injections)."""
+        if request.session_id and answer and not detect_direct_injection(request.question):
+            self._session_store.append_turn(request.session_id, request.question, answer)
+
+    def clear_session(self, session_id: str) -> None:
+        """Delete stored conversation history for one session_id."""
+        self._session_store.clear(session_id)
 
     def _get_graph(self) -> Any:
         if self._graph is None:
@@ -119,11 +143,14 @@ class LangGraphRAGService:
         trace_id = str(uuid.uuid4())
         t0 = time.perf_counter()
         graph = await asyncio.to_thread(self._get_graph)
-        payload = {
+        payload: dict[str, Any] = {
             "question": request.question,
             "top_k": request.top_k,
             "use_cache": request.use_cache,
         }
+        history = self._resolve_history(request)
+        if history:
+            payload["chat_history"] = history
         config = build_langgraph_run_config(
             trace_id=trace_id,
             metadata={"endpoint": "POST /chat", "stream": False},
@@ -133,23 +160,29 @@ class LangGraphRAGService:
         self._trace_logger.record_from_state(
             request.question, state, trace_id=trace_id, total_ms=total_ms
         )
-        return _state_to_response(
+        final_resp = _state_to_response(
             trace_id=trace_id,
             question=request.question,
             state=state,
             total_ms=total_ms,
+            session_id=request.session_id,
         )
+        self._record_session_turn(request, final_resp.answer)
+        return final_resp
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[dict[str, Any]]:
         """Stream live LangGraph stage events, incremental answer tokens, and final 'done'."""
         trace_id = str(uuid.uuid4())
         t0 = time.perf_counter()
         graph = await asyncio.to_thread(self._get_graph)
-        payload = {
+        payload: dict[str, Any] = {
             "question": request.question,
             "top_k": request.top_k,
             "use_cache": request.use_cache,
         }
+        history = self._resolve_history(request)
+        if history:
+            payload["chat_history"] = history
         config = build_langgraph_run_config(
             trace_id=trace_id,
             metadata={"endpoint": "POST /chat", "stream": True},
@@ -200,7 +233,9 @@ class LangGraphRAGService:
             question=request.question,
             state=merged_state,
             total_ms=total_ms,
+            session_id=request.session_id,
         )
+        self._record_session_turn(request, final_resp.answer)
 
         # Stream answer tokens smoothly so curl/browser clients receive progressive output.
         for token in _TOKEN_SPLIT_RE.findall(final_resp.answer):

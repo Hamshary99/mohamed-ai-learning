@@ -90,6 +90,18 @@ async def chat(
     )
 
 
+@router.delete("/sessions/{session_id}", tags=["rag"])
+async def clear_session(
+    session_id: str,
+    service: RAGServiceProtocol = Depends(get_rag_service),  # noqa: B008
+) -> dict[str, str]:
+    """Reset server-side multi-turn conversation history for one session_id."""
+    cleaner = getattr(service, "clear_session", None)
+    if callable(cleaner):
+        cleaner(session_id)
+    return {"status": "cleared", "session_id": session_id}
+
+
 @router.get("/metrics/daily", response_model=DailyMetricsResponse, tags=["observability"])
 async def daily_metrics(
     date: str | None = Query(default=None, description="Optional UTC date filter YYYY-MM-DD."),

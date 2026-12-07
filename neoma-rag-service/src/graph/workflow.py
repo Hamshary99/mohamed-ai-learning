@@ -65,6 +65,9 @@ def build_rag_graph(
         max_retries=max_retries,
     )
 
+    def route_entry(state: RAGState) -> str:
+        return "contextualize_question" if state.get("chat_history") else "check_cache"
+
     def route_after_cache(state: RAGState) -> str:
         return "end" if state.get("cache_hit") else "classify_intent"
 
@@ -84,6 +87,7 @@ def build_rag_graph(
         return "refuse"
 
     builder: StateGraph = StateGraph(RAGState)
+    builder.add_node("contextualize_question", nodes.contextualize_question)
     builder.add_node("check_cache", nodes.check_cache)
     builder.add_node("classify_intent", nodes.classify_intent)
     builder.add_node("small_talk", nodes.small_talk)
@@ -93,7 +97,12 @@ def build_rag_graph(
     builder.add_node("generate", nodes.generate)
     builder.add_node("refuse", nodes.refuse)
 
-    builder.add_edge(START, "check_cache")
+    builder.add_conditional_edges(
+        START,
+        route_entry,
+        {"contextualize_question": "contextualize_question", "check_cache": "check_cache"},
+    )
+    builder.add_edge("contextualize_question", "check_cache")
     builder.add_conditional_edges(
         "check_cache",
         route_after_cache,
@@ -182,6 +191,9 @@ def format_graph_result(question: str, result: dict[str, Any]) -> str:
             else "Tier 2 (LLM judge)"
         )
         lines.append(f"CRAG:     relevant={result.get('relevant')} | {tier} | {reason}")
+
+    if result.get("rewritten_question"):
+        lines.append(f"Rewritten: {result['rewritten_question']}")
 
     if result.get("translated_queries"):
         lines.append("Translated Queries (1 EN + 1 FR):")

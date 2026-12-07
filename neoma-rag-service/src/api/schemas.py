@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
+
+
+class ChatTurnSchema(BaseModel):
+    """One prior conversation message passed for multi-turn coreference resolution."""
+
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=2000)
 
 
 class ChatRequest(BaseModel):
@@ -20,13 +29,25 @@ class ChatRequest(BaseModel):
         default=True,
         description="When true, stream Server-Sent Events (SSE); when false, return JSON.",
     )
+    session_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional conversation ID for server-side multi-turn session memory.",
+    )
+    history: list[ChatTurnSchema] = Field(
+        default_factory=list,
+        max_length=12,
+        description="Optional client-supplied recent turns (resilient across cold starts).",
+    )
 
 
 class ChatResponse(BaseModel):
     """Structured response for non-streaming POST /chat (and SSE 'done' payload)."""
 
     trace_id: str
+    session_id: str | None = None
     question: str
+    rewritten_question: str | None = None
     answer: str
     sources: list[str] = Field(default_factory=list)
     intent: str

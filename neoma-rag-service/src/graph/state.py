@@ -16,6 +16,11 @@ class RAGState(TypedDict, total=False):
     question: str
     top_k: int
     use_cache: bool
+    chat_history: list[dict[str, str]]
+
+    # Multi-turn coreference rewriting
+    raw_question: str
+    rewritten_question: str | None
 
     # Routing & cache
     lang: str

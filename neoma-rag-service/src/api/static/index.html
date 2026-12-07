@@ -350,7 +350,10 @@
           <input id="cache-toggle" type="checkbox" checked />
           Use strict semantic cache (0 LLM tokens on paraphrase HIT)
         </label>
-        <span>Tip: uncheck cache to watch every LangGraph stage fire live.</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span id="turn-pill">Multi-turn memory: 0 turns</span>
+          <button id="new-chat-btn" type="button" class="pill" style="cursor:pointer;background:#fff;">New Chat</button>
+        </div>
       </div>
     </div>
   </footer>
@@ -536,6 +539,30 @@
       } catch (_) {}
     }
 
+    let sessionId = (crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`);
+    let chatHistory = [];
+    const turnPill = document.getElementById("turn-pill");
+    const newChatBtn = document.getElementById("new-chat-btn");
+
+    function updateTurnPill() {
+      const turns = Math.floor(chatHistory.length / 2);
+      turnPill.textContent = `Multi-turn memory: ${turns} ${turns === 1 ? "turn" : "turns"}`;
+    }
+
+    async function resetConversation() {
+      const oldId = sessionId;
+      sessionId = (crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`);
+      chatHistory = [];
+      chatFeed.innerHTML = "";
+      updateTurnPill();
+      try {
+        await fetch(`/sessions/${encodeURIComponent(oldId)}`, { method: "DELETE" });
+      } catch (_) {}
+      qInput.focus();
+    }
+
+    newChatBtn.addEventListener("click", resetConversation);
+
     async function sendQuestion(question) {
       const trimmed = question.trim();
       if (!trimmed || sendBtn.disabled) return;
@@ -567,7 +594,9 @@
             question: trimmed,
             top_k: 5,
             use_cache: cacheToggle.checked,
-            stream: true
+            stream: true,
+            session_id: sessionId,
+            history: chatHistory.slice(-8)
           })
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -604,7 +633,16 @@
               fullAnswer += data.delta;
               ansEl.innerHTML = renderMarkdown(fullAnswer);
             } else if (ev === "done") {
-              ansEl.innerHTML = renderMarkdown(data.answer || fullAnswer);
+              const finalAns = data.answer || fullAnswer;
+              ansEl.innerHTML = renderMarkdown(finalAns);
+              if (finalAns) {
+                chatHistory.push(
+                  { role: "user", content: trimmed },
+                  { role: "assistant", content: finalAns.slice(0, 600) }
+                );
+                if (chatHistory.length > 12) chatHistory = chatHistory.slice(-12);
+                updateTurnPill();
+              }
               renderDoneFooter(botBubble, data);
               refreshStatus();
             } else if (ev === "error") {
@@ -623,6 +661,13 @@
     }
 
     function renderDoneFooter(container, data) {
+      if (data.rewritten_question) {
+        const rw = document.createElement("div");
+        rw.className = "expanded-list";
+        rw.innerHTML = `<strong>Contextualized from chat history:</strong> ${escapeHtml(data.rewritten_question)}`;
+        container.appendChild(rw);
+      }
+
       if (data.translated_queries && data.translated_queries.length) {
         const tr = document.createElement("div");
         tr.className = "expanded-list";

@@ -429,3 +429,25 @@ We intentionally used a **two-layer, zero-infrastructure storage strategy** inst
 2. **Paid Multilingual Embeddings + Reranker:** Move off Cohere Trial (`1,000` calls/mo) and Cloudflare free caps onto paid `Cohere embed-v4.0` + `rerank-v4.0-pro` (already validated at `98%` human-verified accuracy / `100%` FR & AR on unseen Test B).
 3. **Vision / OCR PDF Ingestion:** Add OCR/Vision parsing for scanned brochures currently skipped by PyMuPDF.
 4. **Production Hardening:** Always-on hosting (no 15-min cold start), API auth + per-IP rate limiting, and thumbs-up/down feedback synced to LangSmith CI eval datasets.
+
+---
+
+## Quick Revision — 4 Core Engineering Stories (For Mentor Reviews & Interviews)
+
+Use these 4 concrete, data-backed stories to explain *what you found* and *why* in plain language:
+
+1. **Why Pure Dense Missed `Global BBA` → Fixed with `0.65 / 0.35` Hybrid + Parent-Child:**
+   - *Problem:* Pure dense vectors (`bge-m3`) diluted exact program acronyms (`Global BBA`, `CROUS`, `TEMA`) and missed `Global BBA` at rank #1 by `0.005`; naive top-25 Min-Max normalization also crushed solid `0.68` dense hits to `0.0`.
+   - *Fix & Proof:* Fused Qdrant Dense Cosine with accent-folded FR/EN Okapi BM25 at `0.65 / 0.35` using **zero-anchored scaling** (`raw_cosine` + `bm25 / max_bm25`) and expanded small matched child chunks (`~186` tok) into full parent sections so PDF fee tables never break — lifting Gold 30-Q Answer OK from `83.3% → 96.7% → 100.0%`.
+2. **Why Widening `bge-reranker-base` to `25` + Pass-1 Splitting *Hurt* Held-Out Test B → Reverted & Solved with Cohere `rerank-v4.0-pro`:**
+   - *Problem:* On 50 completely unseen Held-Out Test B (`seed=99`) questions, trying `RERANKER_CANDIDATES=25` + Pass-1 Sub-Question Decomposition actually **dropped** MRR (`0.661 → 0.562`), dropped Hit@1 (`57.5% → 40.0%`), and slowed latency (`10.9s → 13.4s/22.7s`).
+   - *Diagnosis:* `@cf/baai/bge-reranker-base` is EN/ZH-biased — handing it 10 extra weaker candidates let it over-score generic English pages above true French/Arabic `#1` hits, while Pass-1 splitting over-triggered on single-page questions.
+   - *Fix & Proof:* Reverted both regressions cleanly and wired native multilingual **Cohere `rerank-v4.0-pro`** (with silent `FallbackReranker → Cloudflare`) — lifting Test B to **`0` regressions, `100%` FR (`19/19`), `100%` AR (`10/10`), `0.731` MRR@5, `88%` auto / `98%` human-verified accuracy (`49/50`), `0/10` hallucinations, and `8.3s` avg**.
+3. **Catching Real Production Bugs Live (`Cloudflare 4006` Lockout + Turn-4 Language Flip) & Fixing Both with Tests:**
+   - *Cloudflare `4006` Lockout:* Running 250 eval queries exhausted Cloudflare's 10,000 daily free Neurons and exposed its sticky ~24-hour free-tier lockout (`code 4006`). Moved `router_model` off Cloudflare onto Gemini, added `< 200 ms` fast-fail on `code 4006`, and wired **zero-downtime graceful degradation to Qdrant Sparse BM25 + Cohere `rerank-v4.0-pro`** (verified live on Arabic CAF + a 5-turn chat at `0` Cloudflare Neurons).
+   - *Turn-4 French Proper-Noun Language Bug:* During live 5-turn testing, asking `"And which campuses offer it?"` (English) rewrote to `"Which NEOMA campuses offer the Programme Grande École (PGE)?"` — the accented `École` tricked language detection into replying in French. Fixed by locking `detect_query_language()` strictly to **`raw_question`** and added a regression test in [`tests/test_memory.py`](tests/test_memory.py).
+4. **Why Two-Layer `InMemorySessionStore` + Browser `history` Instead of Postgres/Redis on Render Free:**
+   - *Problem:* Render Free containers spin down after 15 minutes of inactivity, and free Postgres/Redis add-ons expire or wipe on free tiers.
+   - *Fix & Proof:* Combined a bounded server-side `InMemorySessionStore` (LRU `500` sessions, `6` turns, `1h` TTL, `< 2 MB` RAM behind a swappable `SessionStore` Protocol) with browser-side `chatHistory` sent per `POST /chat`. Open chats survive Render Free cold starts at `\$0` cost, Turn 1 has `0 ms` overhead (conditional `START` entry), injections are never saved to history, and swapping in Redis/Postgres later is a 1-class drop-in.
+5. **Honest Limitations & Next Steps (What to Say Openly):**
+   - Free tiers carry caps (Render Free 15-min cold start, Cohere Trial `1,000` calls/mo, Cloudflare 10k-Neuron rolling lock), scanned/image-only PDFs are skipped by PyMuPDF, and `/chat` has no auth/rate-limiting yet. In production: always-on hosting + paid Cohere + Redis/Postgres `SessionStore` for cross-device/multi-replica chats + Vision/OCR PDF parsing + API auth & LangSmith feedback evals.

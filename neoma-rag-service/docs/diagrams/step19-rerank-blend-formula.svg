@@ -1,0 +1,70 @@
+<svg viewBox="0 0 860 390" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Arial, Helvetica, sans-serif">
+  <!-- Crisp light canvas -->
+  <rect x="0" y="0" width="860" height="390" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4" />
+
+  <!-- Header -->
+  <text x="24" y="30" fill="#0f172a" font-size="14" font-weight="700">4-Stage Scoring &amp; Confidence-Gated Reranker Blending</text>
+  <text x="24" y="47" fill="#475569" font-size="10">How Hybrid Search, Cross-Encoder Reranking, Confidence Gating (55% vs 15%), and Metadata Tiebreakers compute chunks[0].score.</text>
+  <line x1="20" y1="58" x2="840" y2="58" stroke="#e2e8f0" stroke-width="1" />
+
+  <!-- Stage A: Hybrid Score -->
+  <rect x="22" y="76" width="386" height="106" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6" />
+  <rect x="22" y="76" width="386" height="26" rx="10" fill="#2563eb" />
+  <rect x="22" y="90" width="386" height="12" fill="#2563eb" />
+  <text x="215" y="93" text-anchor="middle" fill="#ffffff" font-size="10.8" font-weight="700">Stage A — Hybrid Score (src/retrieval/hybrid.py)</text>
+  <rect x="38" y="112" width="354" height="28" rx="6" fill="#ffffff" stroke="#bfdbfe" stroke-width="1" />
+  <text x="215" y="130" text-anchor="middle" fill="#1e3a8a" font-size="9.8" font-weight="700" font-family="Consolas, monospace">S_hybrid = 0.65 × S_dense + 0.35 × (S_bm25 / max_bm25)</text>
+  <text x="215" y="156" text-anchor="middle" fill="#1e40af" font-size="8.8">Dense Cosine in [0, 1] + zero-anchored BM25 normalization</text>
+  <text x="215" y="171" text-anchor="middle" fill="#b91c1c" font-size="8.5" font-weight="700">Degraded (embed down): S_hybrid = 0.70 × bm25_norm  (capped &lt; 0.72!)</text>
+
+  <!-- Stage B: Cross-Encoder Reranker -->
+  <rect x="452" y="76" width="386" height="106" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6" />
+  <rect x="452" y="76" width="386" height="26" rx="10" fill="#4f46e5" />
+  <rect x="452" y="90" width="386" height="12" fill="#4f46e5" />
+  <text x="645" y="93" text-anchor="middle" fill="#ffffff" font-size="10.8" font-weight="700">Stage B — Cross-Encoder Reranker (src/retrieval/reranker.py)</text>
+  <rect x="468" y="112" width="354" height="28" rx="6" fill="#ffffff" stroke="#c7d2fe" stroke-width="1" />
+  <text x="645" y="130" text-anchor="middle" fill="#312e81" font-size="9.6" font-weight="700" font-family="Consolas, monospace">S_rerank = CrossEncoder(query, title + child_text) ∈ [0, 1]</text>
+  <text x="645" y="156" text-anchor="middle" fill="#3730a3" font-size="8.8">Primary: Cohere rerank-v4.0-pro  ·  Fallback: Cloudflare bge-reranker-base</text>
+  <text x="645" y="171" text-anchor="middle" fill="#4338ca" font-size="8.5">Reads query + chunk JOINTLY (not cross-validation!) on ≤ 15 candidates</text>
+
+  <!-- Arrows down into Stage C Gate -->
+  <path d="M 215 182 L 215 204 L 330 204 L 330 212" fill="none" stroke="#162645" stroke-width="2" />
+  <polygon points="330,220 325,211 335,211" fill="#162645" />
+  <path d="M 645 182 L 645 204 L 530 204 L 530 212" fill="none" stroke="#162645" stroke-width="2" />
+  <polygon points="530,220 525,211 535,211" fill="#162645" />
+
+  <!-- Stage C: Confidence Gate Center Box -->
+  <rect x="292" y="220" width="276" height="44" rx="22" fill="#162645" />
+  <text x="430" y="239" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">Stage C — Confidence Gate</text>
+  <text x="430" y="254" text-anchor="middle" fill="#fde68a" font-size="9.5" font-weight="700" font-family="Consolas, monospace">Is max(S_rerank) ≥ 0.50 ?</text>
+
+  <!-- Left Branch: YES (Confident -> 55% Rerank) -->
+  <path d="M 292 242 L 246 242 L 246 278" fill="none" stroke="#15803d" stroke-width="2.2" />
+  <polygon points="246,286 241,277 251,277" fill="#15803d" />
+  <rect x="190" y="226" width="90" height="17" rx="8.5" fill="#dcfce7" stroke="#86efac" stroke-width="1" />
+  <text x="235" y="237.5" text-anchor="middle" fill="#166534" font-size="8.4" font-weight="700">YES (Confident)</text>
+
+  <rect x="22" y="286" width="386" height="82" rx="10" fill="#ecfdf5" stroke="#15803d" stroke-width="1.8" />
+  <text x="215" y="306" text-anchor="middle" fill="#166534" font-size="10.8" font-weight="700">w_rerank = 0.55  (Trust Reranker)</text>
+  <rect x="38" y="315" width="354" height="24" rx="5" fill="#ffffff" stroke="#86efac" stroke-width="1" />
+  <text x="215" y="331" text-anchor="middle" fill="#14532d" font-size="10" font-weight="700" font-family="Consolas, monospace">S_blended = 0.45 × S_hybrid + 0.55 × S_rerank</text>
+  <text x="215" y="356" text-anchor="middle" fill="#15803d" font-size="8.6">Promotes exact match (e.g., Global BBA Fees 0.893) above generic pages</text>
+
+  <!-- Right Branch: NO (Unsure -> 15% Rerank) -->
+  <path d="M 568 242 L 614 242 L 614 278" fill="none" stroke="#d97706" stroke-width="2.2" />
+  <polygon points="614,286 609,277 619,277" fill="#d97706" />
+  <rect x="578" y="226" width="102" height="17" rx="8.5" fill="#fef3c7" stroke="#fcd34d" stroke-width="1" />
+  <text x="629" y="237.5" text-anchor="middle" fill="#92400e" font-size="8.4" font-weight="700">NO (&lt; 0.50 Unsure)</text>
+
+  <rect x="452" y="286" width="386" height="82" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
+  <text x="645" y="306" text-anchor="middle" fill="#92400e" font-size="10.8" font-weight="700">w_rerank = 0.15  (Protect Hybrid Rank)</text>
+  <rect x="468" y="315" width="354" height="24" rx="5" fill="#ffffff" stroke="#fcd34d" stroke-width="1" />
+  <text x="645" y="331" text-anchor="middle" fill="#78350f" font-size="10" font-weight="700" font-family="Consolas, monospace">S_blended = 0.85 × S_hybrid + 0.15 × S_rerank</text>
+  <text x="645" y="356" text-anchor="middle" fill="#b45309" font-size="8.6">Prevents weak cross-lingual rerank scores from flipping order or auto-failing</text>
+
+  <!-- Center Stage D badge between bottom boxes -->
+  <rect x="415" y="294" width="30" height="66" rx="8" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1" />
+  <text x="430" y="324" text-anchor="middle" fill="#334155" font-size="8.2" font-weight="700">+ D</text>
+  <text x="430" y="338" text-anchor="middle" fill="#475569" font-size="7.2">meta</text>
+  <text x="430" y="349" text-anchor="middle" fill="#475569" font-size="7.2">tie</text>
+</svg>

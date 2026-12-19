@@ -191,6 +191,17 @@ class LangGraphRAGService:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         merged_state: dict[str, Any] = dict(payload)
+        streamed_live = False
+
+        def _emit_token(delta: str) -> None:
+            nonlocal streamed_live
+            if not delta:
+                return
+            streamed_live = True
+            loop.call_soon_threadsafe(queue.put_nowait, ("token", {"delta": delta}))
+
+        # Attach per-request token callback in RunnableConfig (never serialized into state).
+        config.setdefault("configurable", {})["on_token"] = _emit_token
 
         def _worker() -> None:
             try:
@@ -237,19 +248,20 @@ class LangGraphRAGService:
         )
         self._record_session_turn(request, final_resp.answer)
 
-        # Stream answer tokens smoothly so curl/browser clients receive progressive output.
-        for token in _TOKEN_SPLIT_RE.findall(final_resp.answer):
-            yield {"event": "token", "data": {"delta": token}}
-            if self._token_delay_seconds > 0:
-                await asyncio.sleep(self._token_delay_seconds)
-            else:
-                await asyncio.sleep(0)
+        # For cache hits, small_talk, refusals, or non-streaming stubs, emit word tokens smoothly.
+        if not streamed_live:
+            for token in _TOKEN_SPLIT_RE.findall(final_resp.answer):
+                yield {"event": "token", "data": {"delta": token}}
+                if self._token_delay_seconds > 0:
+                    await asyncio.sleep(self._token_delay_seconds)
+                else:
+                    await asyncio.sleep(0)
 
         yield {"event": "done", "data": final_resp.model_dump()}
 
 
 # Singleton default service instance (overridden cleanly in tests via app.dependency_overrides).
-_default_service = LangGraphRAGService()
+_default_service = LangGraphRAGService(token_delay_seconds=0.012)
 
 
 def get_rag_service() -> RAGServiceProtocol:

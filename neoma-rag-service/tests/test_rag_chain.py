@@ -222,3 +222,74 @@ def test_rag_chain_retrieves_parents_cites_urls_and_hits_strict_cache(tmp_path: 
     eval_run = chain.ask("How much are MiM tuition fees?", use_cache=False)
     assert not eval_run.cache_hit
     assert chat.calls == 2
+
+
+def test_gemini_chat_stream_generate_emits_deltas_and_skips_thought_parts() -> None:
+    """GeminiChat.stream_generate parses :streamGenerateContent?alt=sse deltas and usage."""
+    seen_url: list[str] = []
+    sse_body = (
+        'data: {"candidates":[{"content":{"parts":[{"text":"thinking...","thought":true}]}}]}\n\n'
+        'data: {"candidates":[{"content":{"parts":[{"text":"Tuition is "}]}}]}\n\n'
+        'data: {"candidates":[{"content":{"parts":[{"text":"14,500 EUR."}]}}],'
+        '"usageMetadata":{"promptTokenCount":110,"candidatesTokenCount":9}}\n\n'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_url.append(str(request.url))
+        return httpx.Response(200, text=sse_body, headers={"content-type": "text/event-stream"})
+
+    client = GeminiChat(
+        api_key="test-key",
+        model="gemini-test",
+        base_url="https://mock.gemini.test/v1beta",
+        transport=httpx.MockTransport(handler),
+    )
+    streamed: list[str] = []
+    resp = client.stream_generate("sys", "user", on_token=streamed.append)
+    assert seen_url[0].endswith(":streamGenerateContent?alt=sse")
+    assert streamed == ["Tuition is ", "14,500 EUR."]
+    assert resp.text == "Tuition is 14,500 EUR."
+    assert resp.prompt_tokens == 110
+    assert resp.completion_tokens == 9
+
+
+def test_openai_compatible_stream_generate_and_fallback_on_429(tmp_path: Path) -> None:
+    """FallbackChat.stream_generate fails over cleanly when primary returns HTTP 429."""
+    fail_transport = httpx.MockTransport(lambda _: httpx.Response(429, text="rate limited"))
+    sse_body = (
+        'data: {"choices":[{"delta":{"content":"Streamed "}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"via fallback."}}],'
+        '"usage":{"prompt_tokens":80,"completion_tokens":6}}\n\n'
+        "data: [DONE]\n\n"
+    )
+    ok_transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, text=sse_body, headers={"content-type": "text/event-stream"})
+    )
+
+    primary = GeminiChat(
+        api_key="k1",
+        model="gemini-test",
+        base_url="https://mock.gemini.test/v1beta",
+        transport=fail_transport,
+    )
+    fallback = OpenAICompatibleChat(
+        provider="cloudflare",
+        api_key="k2",
+        model="@cf/mistralai/mistral-small-3.1-24b-instruct",
+        base_url="https://api.cloudflare.com/client/v4/accounts/acc/ai/v1",
+        transport=ok_transport,
+    )
+    log_file = tmp_path / "stream_tokens.jsonl"
+    chat = FallbackChat(
+        [("PRIMARY_CHAT", primary), ("FALLBACK_CHAT", fallback)],
+        usage_logger=TokenUsageLogger(log_file),
+    )
+
+    deltas: list[str] = []
+    resp = chat.stream_generate("sys", "user", on_token=deltas.append)
+    assert deltas == ["Streamed ", "via fallback."]
+    assert resp.text == "Streamed via fallback."
+    assert resp.provider == "cloudflare"
+    assert resp.total_tokens == 86
+    assert any("FAILED (HTTP 429)" in step for step in resp.attempts)
+    assert log_file.exists()

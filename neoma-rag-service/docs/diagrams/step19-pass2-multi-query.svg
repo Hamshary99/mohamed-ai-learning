@@ -1,0 +1,112 @@
+<svg viewBox="0 0 880 420" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Arial, Helvetica, sans-serif">
+  <!-- Crisp light canvas -->
+  <rect x="0" y="0" width="880" height="420" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4" />
+
+  <!-- Header -->
+  <text x="24" y="30" fill="#0f172a" font-size="14" font-weight="700">Pass 2 — Multi-Query Retrieval (2 EN + 2 FR) &amp; Shared Basket Merge</text>
+  <text x="24" y="47" fill="#475569" font-size="10">We do NOT glue 4 queries into 1 string. We run 4 separate Qdrant searches (5 docs each = 5×4), deduplicate into 1 basket, and rerank ONCE.</text>
+  <line x1="20" y1="58" x2="860" y2="58" stroke="#e2e8f0" stroke-width="1" />
+
+  <!-- Column 1: Failed Query -> expand_query -> _safe_batch_embed -->
+  <rect x="20" y="114" width="166" height="50" rx="10" fill="#fff1f2" stroke="#e11d48" stroke-width="1.6" />
+  <text x="103" y="135" text-anchor="middle" fill="#9f1239" font-size="10.5" font-weight="700">Failed Pass-1 Query</text>
+  <text x="103" y="151" text-anchor="middle" fill="#be123c" font-size="8.6">CRAG returned relevant=False</text>
+
+  <line x1="103" y1="164" x2="103" y2="192" stroke="#162645" stroke-width="2" />
+  <polygon points="103,200 98,191 108,191" fill="#162645" />
+
+  <rect x="20" y="200" width="166" height="56" rx="10" fill="#162645" />
+  <text x="103" y="220" text-anchor="middle" fill="#ffffff" font-size="10.8" font-weight="700">expand_query</text>
+  <text x="103" y="235" text-anchor="middle" fill="#cbd5e1" font-size="8.7">1 tiny router_model call</text>
+  <text x="103" y="248" text-anchor="middle" fill="#93c5fd" font-size="8.4">Output: [en1, en2, fr1, fr2]</text>
+
+  <line x1="103" y1="256" x2="103" y2="284" stroke="#162645" stroke-width="2" />
+  <polygon points="103,292 98,283 108,283" fill="#162645" />
+
+  <rect x="20" y="292" width="166" height="60" rx="10" fill="#0f766e" />
+  <text x="103" y="313" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">_safe_batch_embed(4)</text>
+  <text x="103" y="328" text-anchor="middle" fill="#d1fae5" font-size="8.8">1 HTTP POST → 4 vectors</text>
+  <text x="103" y="342" text-anchor="middle" fill="#a7f3d0" font-size="8.2">On error → [[],[],[],[]] (BM25)</text>
+
+  <!-- Column 2: 5 Inputs into Shared Basket -->
+  <!-- Pass 1 kept docs -->
+  <rect x="238" y="74" width="212" height="46" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4,3" />
+  <text x="344" y="94" text-anchor="middle" fill="#1e293b" font-size="10.2" font-weight="700">Seed: 5 Docs Kept from Pass 1</text>
+  <text x="344" y="109" text-anchor="middle" fill="#475569" font-size="8.5">Kept so we never lose good Pass-1 hits</text>
+
+  <!-- Loop 1: en1 -->
+  <rect x="238" y="132" width="212" height="46" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5" />
+  <text x="344" y="151" text-anchor="middle" fill="#1e40af" font-size="10.2" font-weight="700">Loop 1 (en1) → Qdrant Hybrid</text>
+  <text x="344" y="166" text-anchor="middle" fill="#1d4ed8" font-size="8.5">top_k = 5 docs  ·  0 LLM tokens</text>
+
+  <!-- Loop 2: en2 -->
+  <rect x="238" y="190" width="212" height="46" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5" />
+  <text x="344" y="209" text-anchor="middle" fill="#1e40af" font-size="10.2" font-weight="700">Loop 2 (en2) → Qdrant Hybrid</text>
+  <text x="344" y="224" text-anchor="middle" fill="#1d4ed8" font-size="8.5">top_k = 5 docs  ·  0 LLM tokens</text>
+
+  <!-- Loop 3: fr1 -->
+  <rect x="238" y="248" width="212" height="46" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.5" />
+  <text x="344" y="267" text-anchor="middle" fill="#3730a3" font-size="10.2" font-weight="700">Loop 3 (fr1) → Qdrant Hybrid</text>
+  <text x="344" y="282" text-anchor="middle" fill="#4338ca" font-size="8.5">top_k = 5 docs  ·  0 LLM tokens</text>
+
+  <!-- Loop 4: fr2 -->
+  <rect x="238" y="306" width="212" height="46" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.5" />
+  <text x="344" y="325" text-anchor="middle" fill="#3730a3" font-size="10.2" font-weight="700">Loop 4 (fr2) → Qdrant Hybrid</text>
+  <text x="344" y="340" text-anchor="middle" fill="#4338ca" font-size="8.5">top_k = 5 docs  ·  0 LLM tokens</text>
+
+  <!-- Fan-out lines from _safe_batch_embed to 4 loops -->
+  <path d="M 186 322 L 212 322 L 212 155 L 230 155" fill="none" stroke="#0f766e" stroke-width="1.8" />
+  <polygon points="238,155 229,150.5 229,159.5" fill="#0f766e" />
+
+  <path d="M 212 213 L 230 213" fill="none" stroke="#0f766e" stroke-width="1.8" />
+  <polygon points="238,213 229,208.5 229,217.5" fill="#0f766e" />
+
+  <path d="M 212 271 L 230 271" fill="none" stroke="#0f766e" stroke-width="1.8" />
+  <polygon points="238,271 229,266.5 229,275.5" fill="#0f766e" />
+
+  <path d="M 212 329 L 230 329" fill="none" stroke="#0f766e" stroke-width="1.8" />
+  <polygon points="238,329 229,324.5 229,333.5" fill="#0f766e" />
+
+  <!-- Fan-in lines from 5 sources into Shared Basket -->
+  <path d="M 450 97 L 478 97 L 478 214 L 494 214" fill="none" stroke="#64748b" stroke-width="1.7" />
+  <path d="M 450 155 L 478 155" fill="none" stroke="#2563eb" stroke-width="1.7" />
+  <path d="M 450 213 L 494 213" fill="none" stroke="#2563eb" stroke-width="1.7" />
+  <path d="M 450 271 L 478 271 L 478 214" fill="none" stroke="#4f46e5" stroke-width="1.7" />
+  <path d="M 450 329 L 478 329 L 478 214" fill="none" stroke="#4f46e5" stroke-width="1.7" />
+  <polygon points="502,213 493,208 493,218" fill="#162645" />
+
+  <!-- Column 3: Shared Basket (pool) -->
+  <rect x="502" y="146" width="166" height="134" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="2" />
+  <rect x="502" y="146" width="166" height="28" rx="12" fill="#d97706" />
+  <rect x="502" y="162" width="166" height="12" fill="#d97706" />
+  <text x="585" y="164" text-anchor="middle" fill="#ffffff" font-size="10.8" font-weight="700">1 Shared Basket (pool)</text>
+  <text x="585" y="193" text-anchor="middle" fill="#78350f" font-size="9.2" font-weight="700">5 + (5 × 4) = max 25 raw</text>
+  <text x="585" y="213" text-anchor="middle" fill="#92400e" font-size="8.8">1. Skip duplicate parent_ids</text>
+  <text x="585" y="231" text-anchor="middle" fill="#92400e" font-size="8.8">2. Slice cap: pool[:15]</text>
+  <rect x="520" y="246" width="130" height="22" rx="11" fill="#fef3c7" stroke="#f59e0b" stroke-width="1" />
+  <text x="585" y="260.5" text-anchor="middle" fill="#92400e" font-size="9" font-weight="700">≤ 15 unique parent docs</text>
+
+  <!-- Arrow Basket -> Reranker -->
+  <line x1="668" y1="213" x2="698" y2="213" stroke="#162645" stroke-width="2" />
+  <polygon points="706,213 697,208 697,218" fill="#162645" />
+
+  <!-- Column 4: 1x Reranker -> Top 5 -->
+  <rect x="706" y="132" width="154" height="90" rx="10" fill="#4f46e5" />
+  <text x="783" y="153" text-anchor="middle" fill="#ffffff" font-size="10.6" font-weight="700">1× Cross-Encoder</text>
+  <text x="783" y="168" text-anchor="middle" fill="#e0e7ff" font-size="9">Cohere rerank-v4.0-pro</text>
+  <text x="783" y="185" text-anchor="middle" fill="#c7d2fe" font-size="8.4">Scores all ≤ 15 docs vs</text>
+  <text x="783" y="198" text-anchor="middle" fill="#c7d2fe" font-size="8.4">original / EN anchor query</text>
+  <text x="783" y="213" text-anchor="middle" fill="#ffffff" font-size="8.5" font-weight="700">+ Confidence Blend</text>
+
+  <line x1="783" y1="222" x2="783" y2="256" stroke="#15803d" stroke-width="2" />
+  <polygon points="783,264 778,255 788,255" fill="#15803d" />
+
+  <rect x="706" y="264" width="154" height="58" rx="10" fill="#15803d" />
+  <text x="783" y="286" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">Final Top 5 Docs</text>
+  <text x="783" y="302" text-anchor="middle" fill="#dcfce7" font-size="8.8">Sent to CRAG → generate</text>
+  <text x="783" y="314" text-anchor="middle" fill="#bbf7d0" font-size="8.2">LLM never sees 15 or 20!</text>
+
+  <!-- Bottom Cost Summary Strip -->
+  <rect x="20" y="370" width="840" height="34" rx="8" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.2" />
+  <text x="440" y="391" text-anchor="middle" fill="#065f46" font-size="9.6" font-weight="700">Cost Summary:  1 tiny expand LLM call (~150 tok)  ·  1 batch embed POST  ·  4 Qdrant DB lookups (0 LLM tok)  ·  1 Rerank call  ·  Final prompt = max 5 docs</text>
+</svg>

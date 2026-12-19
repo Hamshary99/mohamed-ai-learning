@@ -210,6 +210,17 @@
     }
     .answer-text hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
     .answer-text a { color: var(--accent); word-break: break-all; }
+    .answer-status { color: var(--muted); font-style: italic; font-size: 13px; }
+    .answer-text.streaming > :last-child::after {
+      content: "▍";
+      display: inline-block;
+      margin-left: 2px;
+      color: var(--accent);
+      animation: blink-caret 0.85s steps(2, start) infinite;
+    }
+    @keyframes blink-caret {
+      to { opacity: 0; }
+    }
     .meta-bar {
       margin-top: 10px;
       padding-top: 8px;
@@ -346,10 +357,16 @@
         <button id="send-btn" class="send-btn" type="submit">Send</button>
       </form>
       <div class="controls">
-        <label>
-          <input id="cache-toggle" type="checkbox" checked />
-          Use strict semantic cache (0 LLM tokens on paraphrase HIT)
-        </label>
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          <label>
+            <input id="cache-toggle" type="checkbox" checked />
+            Use strict semantic cache (0 LLM tokens on paraphrase HIT)
+          </label>
+          <label>
+            <input id="stream-toggle" type="checkbox" checked />
+            Stream answer
+          </label>
+        </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <span id="turn-pill">Multi-turn memory: 0 turns</span>
           <button id="new-chat-btn" type="button" class="pill" style="cursor:pointer;background:#fff;">New Chat</button>
@@ -419,6 +436,17 @@
     const qInput = document.getElementById("q-input");
     const sendBtn = document.getElementById("send-btn");
     const cacheToggle = document.getElementById("cache-toggle");
+    const streamToggle = document.getElementById("stream-toggle");
+
+    const STAGE_STATUS_LABELS = {
+      contextualize_question: "Understanding follow-up…",
+      check_cache: "Checking semantic cache…",
+      classify_intent: "Routing question…",
+      retrieve: "Searching NEOMA sources…",
+      grade_relevance: "Verifying relevance…",
+      expand_query: "Expanding multilingual search…",
+      generate: "Generating answer…",
+    };
 
     let activeCategory = Object.keys(FAQ_DATA)[0];
 
@@ -581,10 +609,12 @@
       const ansEl = document.createElement("div");
       ansEl.className = "answer-text";
       ansEl.dir = "auto";
-      ansEl.textContent = "Running graph…";
+      ansEl.innerHTML = '<span class="answer-status">Thinking…</span>';
       botBubble.append(stagesEl, ansEl);
       chatFeed.appendChild(botBubble);
       chatFeed.scrollTop = chatFeed.scrollHeight;
+
+      const useStream = streamToggle.checked;
 
       try {
         const res = await fetch("/chat", {
@@ -594,12 +624,39 @@
             question: trimmed,
             top_k: 5,
             use_cache: cacheToggle.checked,
-            stream: true,
+            stream: useStream,
             session_id: sessionId,
             history: chatHistory.slice(-8)
           })
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+        if (!useStream) {
+          const data = await res.json();
+          (data.route_trace || []).forEach((node) => {
+            const p = document.createElement("span");
+            p.className = "stage-pill";
+            const ms = data.stage_timings_ms && data.stage_timings_ms[node] != null
+              ? ` ${data.stage_timings_ms[node]}ms`
+              : "";
+            p.textContent = `${node}${ms}`;
+            stagesEl.appendChild(p);
+          });
+          const finalAns = data.answer || "";
+          ansEl.innerHTML = renderMarkdown(finalAns);
+          if (finalAns) {
+            chatHistory.push(
+              { role: "user", content: trimmed },
+              { role: "assistant", content: finalAns.slice(0, 600) }
+            );
+            if (chatHistory.length > 12) chatHistory = chatHistory.slice(-12);
+            updateTurnPill();
+          }
+          renderDoneFooter(botBubble, data);
+          refreshStatus();
+          chatFeed.scrollTop = chatFeed.scrollHeight;
+          return;
+        }
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -610,13 +667,13 @@
           const { value, done } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split("\n\n");
+          const frames = buffer.split(/\r?\n\r?\n/);
           buffer = frames.pop() || "";
 
           for (const frame of frames) {
             let ev = "";
             let dataStr = "";
-            for (const line of frame.split("\n")) {
+            for (const line of frame.split(/\r?\n/)) {
               if (line.startsWith("event: ")) ev = line.slice(7).trim();
               else if (line.startsWith("data: ")) dataStr = line.slice(6).trim();
             }
@@ -629,10 +686,15 @@
               const ms = data.latency_ms != null ? ` ${data.latency_ms}ms` : "";
               p.textContent = `${data.node}${ms}`;
               stagesEl.appendChild(p);
+              if (!fullAnswer && STAGE_STATUS_LABELS[data.node]) {
+                ansEl.innerHTML = `<span class="answer-status">${STAGE_STATUS_LABELS[data.node]}</span>`;
+              }
             } else if (ev === "token") {
               fullAnswer += data.delta;
+              ansEl.classList.add("streaming");
               ansEl.innerHTML = renderMarkdown(fullAnswer);
             } else if (ev === "done") {
+              ansEl.classList.remove("streaming");
               const finalAns = data.answer || fullAnswer;
               ansEl.innerHTML = renderMarkdown(finalAns);
               if (finalAns) {
@@ -646,12 +708,15 @@
               renderDoneFooter(botBubble, data);
               refreshStatus();
             } else if (ev === "error") {
+              ansEl.classList.remove("streaming");
               ansEl.textContent = `Error: ${data.detail}`;
             }
             chatFeed.scrollTop = chatFeed.scrollHeight;
           }
         }
+        ansEl.classList.remove("streaming");
       } catch (err) {
+        ansEl.classList.remove("streaming");
         ansEl.textContent = `Request failed: ${err.message}`;
       } finally {
         sendBtn.disabled = false;

@@ -1,0 +1,74 @@
+<svg viewBox="0 0 840 280" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Arial, Helvetica, sans-serif">
+  <!-- Crisp light canvas -->
+  <rect x="0" y="0" width="840" height="280" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4" />
+
+  <!-- Header -->
+  <text x="24" y="30" fill="#0f172a" font-size="14" font-weight="700">CRAG 2-Tier Grading Bands (grade_relevance reads chunks[0].score)</text>
+  <text x="24" y="47" fill="#475569" font-size="10">Fast 0-token decisions at the extremes (&lt; 0.25 and ≥ 0.72), LLM Judge in the middle, plus deterministic safety escalation.</text>
+  <line x1="20" y1="58" x2="820" y2="58" stroke="#e2e8f0" stroke-width="1" />
+
+  <!-- Score Scale Bar (0.00 to 1.00 = width 780 from x=30 to x=810) -->
+  <!-- 0.25 -> x = 30 + 0.25*780 = 225 -->
+  <!-- 0.72 -> x = 30 + 0.72*780 = 591.6 (~592) -->
+
+  <!-- Red Zone: [0.00, 0.25) -->
+  <rect x="30" y="88" width="195" height="44" rx="8" fill="#dc2626" />
+  <rect x="215" y="88" width="10" height="44" fill="#dc2626" />
+  <text x="127" y="108" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">Tier 1: Auto-Fail</text>
+  <text x="127" y="123" text-anchor="middle" fill="#fee2e2" font-size="8.6">0 LLM tokens · &lt; 1 ms</text>
+
+  <!-- Amber Zone: [0.25, 0.72) -->
+  <rect x="225" y="88" width="367" height="44" fill="#f59e0b" />
+  <text x="408" y="108" text-anchor="middle" fill="#ffffff" font-size="11.2" font-weight="700">Tier 2: LLM Judge (router_model)</text>
+  <text x="408" y="123" text-anchor="middle" fill="#fffbeb" font-size="8.4">Top 4 sanitized excerpts (1,200 chars + child) · fail-closed JSON</text>
+
+  <!-- Green Zone: [0.72, 1.00] -->
+  <rect x="592" y="88" width="218" height="44" rx="8" fill="#16a34a" />
+  <rect x="592" y="88" width="10" height="44" fill="#16a34a" />
+  <text x="701" y="108" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">Tier 1: Auto-Pass</text>
+  <text x="701" y="123" text-anchor="middle" fill="#dcfce7" font-size="8.6">0 LLM tokens · &lt; 1 ms</text>
+
+  <!-- Scale ticks & numbers -->
+  <line x1="30" y1="78" x2="30" y2="140" stroke="#334155" stroke-width="1.5" />
+  <text x="30" y="74" text-anchor="middle" fill="#334155" font-size="9.5" font-weight="700">0.00</text>
+
+  <line x1="225" y1="78" x2="225" y2="140" stroke="#334155" stroke-width="2" />
+  <text x="225" y="74" text-anchor="middle" fill="#b91c1c" font-size="10" font-weight="700">0.25</text>
+
+  <line x1="592" y1="78" x2="592" y2="140" stroke="#334155" stroke-width="2" />
+  <text x="592" y="74" text-anchor="middle" fill="#15803d" font-size="10" font-weight="700">0.72</text>
+
+  <line x1="810" y1="78" x2="810" y2="140" stroke="#334155" stroke-width="1.5" />
+  <text x="810" y="74" text-anchor="middle" fill="#334155" font-size="9.5" font-weight="700">1.00</text>
+
+  <!-- Outcome cards under each band -->
+  <!-- Under Red -->
+  <line x1="127" y1="132" x2="127" y2="156" stroke="#dc2626" stroke-width="2" />
+  <polygon points="127,164 122,155 132,155" fill="#dc2626" />
+  <rect x="30" y="164" width="194" height="46" rx="8" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.4" />
+  <text x="127" y="184" text-anchor="middle" fill="#991b1b" font-size="9.5" font-weight="700">relevant = False</text>
+  <text x="127" y="199" text-anchor="middle" fill="#b91c1c" font-size="8.4">→ expand_query (Pass 2) or refuse</text>
+
+  <!-- Under Amber -->
+  <line x1="408" y1="132" x2="408" y2="156" stroke="#d97706" stroke-width="2" />
+  <polygon points="408,164 403,155 413,155" fill="#d97706" />
+  <rect x="242" y="164" width="332" height="46" rx="8" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.4" />
+  <text x="408" y="184" text-anchor="middle" fill="#92400e" font-size="9.5" font-weight="700">LLM returns {"relevant": true | false}</text>
+  <text x="408" y="199" text-anchor="middle" fill="#b45309" font-size="8.4">true → generate   |   false → expand_query or refuse</text>
+
+  <!-- Under Green -->
+  <line x1="701" y1="132" x2="701" y2="156" stroke="#16a34a" stroke-width="2" />
+  <polygon points="701,164 696,155 706,155" fill="#16a34a" />
+  <rect x="592" y="164" width="218" height="46" rx="8" fill="#ecfdf5" stroke="#86efac" stroke-width="1.4" />
+  <text x="701" y="184" text-anchor="middle" fill="#166534" font-size="9.5" font-weight="700">relevant = True (Fast Path)</text>
+  <text x="701" y="199" text-anchor="middle" fill="#15803d" font-size="8.4">→ straight to generate (skips Pass 2)</text>
+
+  <!-- Safety Escalation Callout Bar + Curved Escalation Arrow -->
+  <rect x="30" y="226" width="780" height="40" rx="8" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5" stroke-dasharray="5,3" />
+  <text x="420" y="243" text-anchor="middle" fill="#9a3412" font-size="9.6" font-weight="700">Safety Override (_needs_llm_grade): Even if score ≥ 0.72, ESCALATE to Tier 2 LLM Judge whenever:</text>
+  <text x="420" y="258" text-anchor="middle" fill="#c2410c" font-size="8.8">1) Query mentions a 4-digit year missing from top 3 chunks (e.g., 2029)  ·  2) Non-NEOMA French city (Lyon, Marseille…)  ·  3) Personal PII</text>
+
+  <!-- Curved arrow from Green down-left into Amber -->
+  <path d="M 628 132 C 628 152, 558 152, 558 136" fill="none" stroke="#ea580c" stroke-width="2" stroke-dasharray="4,2" />
+  <polygon points="558,131 553.5,140 562.5,140" fill="#ea580c" />
+</svg>

@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 import httpx
+from langgraph.config import get_config
 
 from graph.state import IntentType, RAGState
 from models.chat import ChatModel, ChatProviderError
@@ -652,7 +653,16 @@ class GraphNodes:
             target_lang=lang,
             lang_name=lang_name,
         )
-        resp = self.chat_model.generate(SYSTEM_PROMPT, user_prompt)
+        try:
+            active_config = get_config()
+        except RuntimeError:
+            active_config = {}
+        on_token = (active_config.get("configurable") or {}).get("on_token")
+        stream_fn = getattr(self.chat_model, "stream_generate", None)
+        if callable(on_token) and callable(stream_fn):
+            resp = stream_fn(SYSTEM_PROMPT, user_prompt, on_token=on_token)
+        else:
+            resp = self.chat_model.generate(SYSTEM_PROMPT, user_prompt)
 
         # If the LLM returned a pure refusal (no cited facts), omit retrieved URLs.
         folded_ans = _fold(resp.text)

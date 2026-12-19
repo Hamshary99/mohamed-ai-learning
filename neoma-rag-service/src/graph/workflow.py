@@ -233,14 +233,24 @@ def main() -> None:
     parser.add_argument("question", type=str, help="User message in English or French.")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--no-cache", action="store_true")
+    parser.add_argument(
+        "--stream", action="store_true", help="Stream answer tokens live to stdout."
+    )
     args = parser.parse_args()
 
     graph = create_rag_graph(enable_cache=not args.no_cache)
-    run_config = build_langgraph_run_config(metadata={"entrypoint": "cli"})
+    run_config = build_langgraph_run_config(metadata={"entrypoint": "cli", "stream": args.stream})
+    if args.stream:
+        run_config.setdefault("configurable", {})["on_token"] = lambda delta: print(
+            delta, end="", flush=True
+        )
+        print()
     result = graph.invoke(
         {"question": args.question, "top_k": args.top_k, "use_cache": not args.no_cache},
         config=run_config,
     )
+    if args.stream:
+        print("\n")
     trace = RequestTraceLogger(resolve_trace_log_path()).record_from_state(
         args.question,
         result,

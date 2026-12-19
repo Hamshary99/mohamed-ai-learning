@@ -267,3 +267,72 @@ async def test_metrics_daily_returns_aggregated_tokens(tmp_path: Path) -> None:
     assert body["days"][0]["date"] == "2026-12-02"
     assert body["days"][0]["total_tokens"] == 2330
     assert body["days"][0]["by_model"][0]["provider"] == "gemini"
+
+
+@pytest.mark.asyncio
+async def test_chat_sse_streams_live_tokens_during_generate_node(tmp_path: Path) -> None:
+    """When chat_model supports stream_generate, token SSE frames arrive BEFORE generate ends."""
+
+    class _StreamingStubChat(_StubChat):
+        def stream_generate(self, system_prompt: str, user_prompt: str, on_token=None):
+            self.calls.append((system_prompt, user_prompt))
+            chunks = ["Les frais ", "du Global BBA ", "sont de 14 500 €."]
+            for piece in chunks:
+                if on_token is not None:
+                    on_token(piece)
+            return LLMResponse(
+                text="".join(chunks),
+                provider=self.provider,
+                model=self.model,
+                prompt_tokens=150,
+                completion_tokens=20,
+                latency_ms=10.0,
+                attempts=["streaming-stub OK"],
+            )
+
+    chunk = RetrievedChunk(
+        chunk_id="c1",
+        parent_id="p1",
+        url="https://neoma-bs.fr/formations/global-bba",
+        score=0.92,
+        lang="fr",
+        title="Global BBA",
+        section="Coût",
+        campus=["Reims"],
+        program="Global BBA",
+        academic_year="2025-2026",
+        child_text="Frais: 14 500 € par an.",
+        parent_text="Les frais de scolarité du Global BBA sont de 14 500 € par an.",
+    )
+
+    svc = LangGraphRAGService(
+        graph_factory=lambda: build_rag_graph(
+            retriever=_StubRetriever([chunk]),  # type: ignore[arg-type]
+            chat_model=_StreamingStubChat(responses=[]),  # type: ignore[arg-type]
+            router_model=_StubChat(responses=['{"intent": "neoma_question"}']),  # type: ignore[arg-type]
+            cache=None,
+        ),
+        trace_logger=RequestTraceLogger(tmp_path / "traces.jsonl"),
+    )
+
+    app = create_app()
+    app.dependency_overrides[get_rag_service] = lambda: svc
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/chat",
+            json={"question": "Quels sont les frais du Global BBA ?", "stream": True},
+        )
+    assert resp.status_code == 200
+    events = _parse_sse(resp.text)
+    first_token_idx = next(i for i, (name, _) in enumerate(events) if name == "token")
+    generate_stage_idx = next(
+        i for i, (name, d) in enumerate(events) if name == "stage" and d["node"] == "generate"
+    )
+    assert first_token_idx < generate_stage_idx
+
+    token_deltas = [d["delta"] for name, d in events if name == "token"]
+    assert token_deltas == ["Les frais ", "du Global BBA ", "sont de 14 500 €."]
+    done = next(d for name, d in events if name == "done")
+    assert done["answer"] == "Les frais du Global BBA sont de 14 500 €."

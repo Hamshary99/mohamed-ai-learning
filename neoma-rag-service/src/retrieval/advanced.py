@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -34,6 +35,53 @@ from retrieval.dense import ParentLookup, ParentStore, QdrantParentStore, format
 from retrieval.filters import QueryFilters, build_qdrant_filter, extract_query_filters
 from retrieval.hybrid import HybridRetriever, _chunk_from_payload
 from retrieval.reranker import Reranker, create_reranker
+
+_MULTI_ENTITY_QUERY_RE = re.compile(
+    r"\b(?:all\s+(?:available\s+)?(?:neoma'?s?\s+)?(?:postgrad(?:uate)?|master|msc|mba)?"
+    r"\s*program(?:me)?s|each\s+program(?:me)?|compare|comparison|versus|\bvs\.?\b|"
+    r"tous\s+les\s+programmes|chaque\s+programme|comparer)\b",
+    re.IGNORECASE,
+)
+
+
+def _apply_url_diversity(
+    chunks: list[RetrievedChunk],
+    top_k: int,
+    *,
+    max_per_url: int = 2,
+) -> list[RetrievedChunk]:
+    """Select top_k chunks capping duplicate URLs first, then backfill if needed."""
+    cap = max(1, max_per_url)
+    selected: list[RetrievedChunk] = []
+    overflow: list[RetrievedChunk] = []
+    url_counts: dict[str, int] = {}
+
+    for ch in chunks:
+        key = ch.url.strip().rstrip("/").lower()
+        count = url_counts.get(key, 0)
+        if count < cap:
+            selected.append(ch)
+            url_counts[key] = count + 1
+            if len(selected) >= top_k:
+                return selected
+        else:
+            overflow.append(ch)
+
+    for ch in overflow:
+        selected.append(ch)
+        if len(selected) >= top_k:
+            break
+    return selected
+
+
+def _infer_url_cap(query: str) -> int:
+    """Use strict 1-per-URL breadth on multi-program queries, else allow up to 2 per URL."""
+    if _MULTI_ENTITY_QUERY_RE.search(query):
+        return 1
+    # Explicit multi-program comma/and lists (e.g. "MSc Business Analytics, MSc Marketing, ...").
+    if len(re.findall(r"\b(?:msc|mba|bba|mim|pge|dba|tema)\b", query, re.IGNORECASE)) >= 2:
+        return 1
+    return 2
 
 
 def _apply_metadata_tiebreaker(
@@ -226,14 +274,16 @@ class AdvancedRetriever:
                 break
         search_ms = (time.perf_counter() - t_search) * 1000.0
 
-        # 4. Cross-encoder rerank, confidence-gated score blend, and metadata tiebreaker.
+        # 4. Cross-encoder rerank, confidence-gated score blend, metadata tiebreaker & URL cap.
         t_rerank = time.perf_counter()
+        url_cap = _infer_url_cap(query)
         if self.reranker is not None and merged:
             reranked = self.reranker.rerank(query, merged, top_k=len(merged))
             blended = _blend_hybrid_and_rerank(merged, reranked)
-            final_chunks = _apply_metadata_tiebreaker(blended, filters)[:top_k]
+            ranked = _apply_metadata_tiebreaker(blended, filters)
         else:
-            final_chunks = _apply_metadata_tiebreaker(merged, filters)[:top_k]
+            ranked = _apply_metadata_tiebreaker(merged, filters)
+        final_chunks = _apply_url_diversity(ranked, top_k, max_per_url=url_cap)
         expand_ms = (time.perf_counter() - t_rerank) * 1000.0
 
         # 5. Format top_k parent-expanded chunks into numbered context blocks + citation URLs.

@@ -660,3 +660,52 @@ def test_graph_degrades_cleanly_to_bm25_when_embedder_raises_429() -> None:
     assert out["sources"] == [
         "https://neoma-bs.com/welcome-to-neoma/steps/step-7-settling-in/step-7-5-housing-allowance"
     ]
+
+
+def test_generate_filters_uncited_sources_when_answer_lists_explicit_urls() -> None:
+    """When the LLM cites specific URLs, unrelated retrieved chunks (e.g. summer-paris) are cut."""
+    ba = _make_chunk(
+        "ba1",
+        score=0.85,
+        text="MSc Business Analytics tuition is €19,500.",
+        url="https://neoma-bs.com/programmes/msc-business-analytics",
+    )
+    fin = _make_chunk(
+        "fin1",
+        score=0.82,
+        text="MSc International Finance tuition is €22,500.",
+        url="https://neoma-bs.com/programmes/msc-international-finance",
+    )
+    summer = _make_chunk(
+        "sum1",
+        score=0.66,
+        text="A Summer in Paris exchange short programme.",
+        url="https://neoma-bs.com/programmes/summer-paris",
+    )
+    retriever = FakeRetriever(pass1_chunks=[ba, fin, summer])
+    router = FakeChat(responses=['{"intent": "neoma_question"}'])
+    chat = FakeChat(
+        responses=[
+            "MSc Business Analytics is €19,500 and MSc International Finance is €22,500.\n\n"
+            "Sources:\n"
+            "- https://neoma-bs.com/programmes/msc-business-analytics/\n"
+            "- https://neoma-bs.com/programmes/msc-international-finance"
+        ]
+    )
+    graph = build_rag_graph(
+        retriever=retriever,  # type: ignore[arg-type]
+        chat_model=chat,  # type: ignore[arg-type]
+        router_model=router,  # type: ignore[arg-type]
+        cache=_memory_cache(),
+    )
+
+    out = graph.invoke(
+        {
+            "question": "Compare MSc Business Analytics and MSc International Finance fees",
+            "top_k": 5,
+        }
+    )
+    assert out["sources"] == [
+        "https://neoma-bs.com/programmes/msc-business-analytics",
+        "https://neoma-bs.com/programmes/msc-international-finance",
+    ]

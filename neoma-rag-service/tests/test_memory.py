@@ -300,3 +300,49 @@ def test_fastapi_chat_persists_session_history_and_clears_via_delete(tmp_path: P
     assert d.status_code == 200
     assert d.json() == {"status": "cleared", "session_id": "sess-42"}
     assert store.get("sess-42") == []
+
+
+def test_contextualize_preserves_full_600_char_program_list_in_history_prompt() -> None:
+    """History prompt keeps up to 600 chars so multi-program bullet lists aren't cut off."""
+    long_reply = (
+        "### Tuition Fees for NEOMA Programs\n"
+        "* **MSc Business Analytics:** €19,500 total (€19,000 tuition + €500 administrative fees)\n"
+        "* **MSc International Finance:** €22,500 total "
+        "(€22,000 tuition + €500 administrative fees)\n"
+        "* **MSc Global Management:** €19,500 total (€19,000 tuition + €500 administrative fees)\n"
+        "* **MSc Marketing:** €19,500 total (€19,000 tuition + €500 administrative fees)"
+    )
+    assert len(long_reply) > 350
+
+    chunk = _make_chunk("msc1", score=0.88, text="MSc Marketing 1-year course is €19,500.")
+    retriever = FakeRetriever(pass1_chunks=[chunk])
+    router = FakeChat(
+        responses=[
+            '{"standalone_question": "Are the tuition fees for MSc Business Analytics, '
+            "MSc International Finance, MSc Global Management, and MSc Marketing for one year "
+            'or the whole program, in bullet points?", "rewritten": true}',
+            '{"intent": "neoma_question"}',
+        ]
+    )
+    chat = FakeChat(responses=["MSc Marketing is for the whole 15-month program [Source 1]."])
+    graph = build_rag_graph(
+        retriever=retriever,  # type: ignore[arg-type]
+        chat_model=chat,  # type: ignore[arg-type]
+        router_model=router,  # type: ignore[arg-type]
+        cache=_memory_cache(),
+    )
+
+    graph.invoke(
+        {
+            "question": "is that for one year or the whole program? for each program in bullets",
+            "top_k": 5,
+            "use_cache": False,
+            "chat_history": [
+                {"role": "user", "content": "What are the tuition fees for postgrad programs?"},
+                {"role": "assistant", "content": long_reply},
+            ],
+        }
+    )
+    ctx_sys, ctx_user = router.calls[0]
+    assert "EXACT program names" in ctx_sys
+    assert "MSc Marketing" in ctx_user

@@ -359,3 +359,35 @@ def test_advanced_retriever_degrades_to_bm25_plus_reranker_when_embedder_fails()
     assert trace.vector_dims == 0
     assert trace.results[0].url == "https://neoma-bs.com/welcome-to-neoma/step-7-5-housing-allowance"
     assert "caf.fr" in trace.results[0].context_text
+
+
+def test_url_diversity_caps_duplicate_urls_on_multi_program_queries_with_backfill() -> None:
+    """Multi-program queries cap at 1 chunk per URL; single-program queries allow up to 2."""
+    from retrieval.advanced import _apply_url_diversity, _infer_url_cap
+
+    assert _infer_url_cap("What are the fees for each program in bullet points?") == 1
+    assert _infer_url_cap("Compare MSc Business Analytics and MSc Marketing tuition") == 1
+    assert _infer_url_cap("What are the tuition fees for Master in Management?") == 2
+
+    def _c(cid: str, pid: str, slug: str, score: float) -> RetrievedChunk:
+        return RetrievedChunk(
+            cid, pid, f"https://neoma-bs.com/programmes/{slug}", score, "en", "", "", [], None,
+            None, slug,
+        )
+
+    chunks = [
+        _c("c1", "p1", "ba", 0.90),
+        _c("c2", "p2", "ba", 0.85),
+        _c("c3", "p3", "fin", 0.80),
+        _c("c4", "p4", "mkt", 0.75),
+    ]
+    diverse = _apply_url_diversity(chunks, top_k=3, max_per_url=1)
+    assert [c.url for c in diverse] == [
+        "https://neoma-bs.com/programmes/ba",
+        "https://neoma-bs.com/programmes/fin",
+        "https://neoma-bs.com/programmes/mkt",
+    ]
+    # Backfills overflow when fewer than top_k distinct URLs exist.
+    backfilled = _apply_url_diversity(chunks, top_k=4, max_per_url=1)
+    assert len(backfilled) == 4
+    assert backfilled[3].chunk_id == "c2"

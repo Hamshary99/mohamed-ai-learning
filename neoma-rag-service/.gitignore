@@ -31,3 +31,8 @@ htmlcov/
 .DS_Store
 Thumbs.db
 *.log
+
+# Local-only personal notes (never commit to GitHub)
+LOCAL-GAPS-AND-STUDY-CHECKLIST.md
+LOCAL-INTERVIEW-PREP-PLAN.md
+LOCAL-SECURITY-PROMPT-INJECTION-FLOW.md

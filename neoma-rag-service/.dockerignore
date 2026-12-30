@@ -20,6 +20,9 @@ eval/
 scripts/
 docs/
 *.md
+LOCAL-GAPS-AND-STUDY-CHECKLIST.md
+LOCAL-INTERVIEW-PREP-PLAN.md
+LOCAL-SECURITY-PROMPT-INJECTION-FLOW.md
 
 # All local data artifacts excluded (code-only image; live corpus lives in Qdrant Cloud)
 data/
